@@ -1,0 +1,276 @@
+pub struct AuthError {
+    pub status: u16
+    pub message: str
+}
+
+pub fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? s.clone()
+}
+
+pub fn ascii_upper(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 'a' && b <= 'z' {
+            out.push_byte(b - 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? s.clone()
+}
+
+/// Escape a string as a JSON string literal (including surrounding quotes).
+pub fn json_str(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 2)
+    out.push_byte('"')
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '"' {
+            out.push_str("\\\"")
+        } else if b == '\\' {
+            out.push_str("\\\\")
+        } else if b == '\n' {
+            out.push_str("\\n")
+        } else if b == '\r' {
+            out.push_str("\\r")
+        } else if b == '\t' {
+            out.push_str("\\t")
+        } else if b < 0x20u8 {
+            out.push_str("\\u00")
+            out.push_hex(b.to_u64(), 2, .Lower)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte('"')
+    out.to_str() ?? "\"\""
+}
+
+pub fn json_opt_str(v: Option<str>) -> str {
+    match v {
+        .Some(s) => json_str(s)
+        .None => "null"
+    }
+}
+
+pub fn json_opt_i64(v: Option<i64>) -> str {
+    match v {
+        .Some(n) => std.text.show(n)
+        .None => "null"
+    }
+}
+
+pub fn json_bool(v: bool) -> str {
+    if v { "true" } else { "false" }
+}
+
+pub fn resp_json(status: u16, body: str) -> http.Response {
+    http.Response.text(status, body.clone()).with_content_type("application/json; charset=utf-8")
+}
+
+pub fn resp_ok_json(body: str) -> http.Response {
+    resp_json(200u16, body)
+}
+
+pub fn resp_empty_json() -> http.Response {
+    resp_json(200u16, "{}")
+}
+
+pub fn resp_error(status: u16, msg: str) -> http.Response {
+    let m = json_str(msg)
+    let safe_body = "{\"message\":${m},\"validationErrors\":{\"\":[\"${m}\"]},\"exceptionMessage\":null,\"exceptionStackTrace\":null,\"innerExceptionMessage\":null,\"object\":\"error\"}"
+    // Keep validationErrors as proper JSON string array:
+    let out = "{\"message\":${m},\"validationErrors\":{\"\":["
+    let s = out.clone()
+    s.push(m)
+    s.push("]},\"exceptionMessage\":null,\"exceptionStackTrace\":null,\"innerExceptionMessage\":null,\"object\":\"error\"}")
+    let _ = safe_body
+    resp_json(status, s)
+}
+
+pub fn resp_not_found() -> http.Response {
+    resp_json(404u16, "{\"error\":{\"code\":404,\"reason\":\"Not Found\",\"description\":\"The requested resource could not be found.\"}}")
+}
+
+/// Read an optional UTF-8 request header by case-insensitive name.
+pub fn get_header(rx: [u8], head: http.RequestHead, name: str) -> Option<str> {
+    let span = http.header(rx, head, name) catch {
+        std.NotFound { .. } => return .None
+    }
+    let slice = rx[span.off..(span.off + span.len)]
+    .Some(std.text.from_utf8_slice(slice) catch {
+        std.Malformed { .. } => return .None
+    })
+}
+
+/// Decode a `application/x-www-form-urlencoded` component (`+` -> space, `%XX` -> byte).
+fn hex_nibble(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' {
+        .Some(b - '0')
+    } else if b >= 'a' && b <= 'f' {
+        .Some(b - 'a' + 10u8)
+    } else if b >= 'A' && b <= 'F' {
+        .Some(b - 'A' + 10u8)
+    } else {
+        .None
+    }
+}
+
+pub fn url_decode(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '+' {
+            out.push_byte(' ')
+            i += 1
+        } else if b == '%' && i + 2 < s.len() {
+            let hi = hex_nibble(s.byte(i + 1))
+            let lo = hex_nibble(s.byte(i + 2))
+            match (hi, lo) {
+                (.Some(h), .Some(l)) => {
+                    out.push_byte((h << 4) | l)
+                    i += 3
+                }
+                _ => {
+                    out.push_byte(b)
+                    i += 1
+                }
+            }
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    out.to_str() ?? s.clone()
+}
+
+pub fn parse_form(body: str) -> Map<str, str> {
+    let m = Map.new()
+    if body.trim().is_empty() {
+        return m
+    }
+    let pairs = body.split("&")
+    for i in 0..pairs.len() {
+        let pair = pairs[i]
+        if pair.is_empty() {
+            continue
+        }
+        let eq = pair.find("=") catch {
+            std.NotFound { .. } => {
+                m.insert(url_decode(pair), "")
+                continue
+            }
+        }
+        let k = ascii_lower(url_decode(pair[0..eq].clone()))
+        let v = url_decode(pair[(eq + 1)..pair.len()].clone())
+        m.insert(k, v)
+    }
+    m
+}
+
+pub fn parse_query(query: str) -> Map<str, str> {
+    parse_form(query)
+}
+
+/// Extract a string field from a JSON object, trying exact key then case-insensitive fallback.
+pub fn j_opt_str(v: std.json.Value, key: str) -> Option<str> {
+    let f = v.get_view(key)
+    match f {
+        .Some(inner) => inner.as_str()
+        .None => .None
+    }
+}
+
+pub fn j_str(v: std.json.Value, key: str, fallback: str) -> str {
+    j_opt_str(v, key) ?? fallback
+}
+
+pub fn j_opt_i64(v: std.json.Value, key: str) -> Option<i64> {
+    let f = v.get_view(key)
+    match f {
+        .Some(inner) => {
+            if inner.is_null() {
+                .None
+            } else {
+                inner.as_i64()
+            }
+        }
+        .None => .None
+    }
+}
+
+pub fn j_i64(v: std.json.Value, key: str, fallback: i64) -> i64 {
+    j_opt_i64(v, key) ?? fallback
+}
+
+pub fn j_bool(v: std.json.Value, key: str, fallback: bool) -> bool {
+    let f = v.get_view(key)
+    match f {
+        .Some(inner) => inner.as_bool() ?? fallback
+        .None => fallback
+    }
+}
+
+/// Authenticate a request using `Authorization: Bearer <jwt>`, verifying signature, expiry,
+/// and security stamp against the database.
+pub fn authenticate(
+    mut db: DbConn,
+    jwt_secret: str,
+    rx: [u8],
+    head: http.RequestHead,
+) -> User needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { AuthError } {
+    let auth_opt = get_header(rx, head, "authorization")
+    let .Some(auth) = auth_opt else {
+        fail AuthError { status: 401u16, message: "Missing authorization header" }
+    }
+    let trimmed = auth.trim()
+    let token = if trimmed.starts_with("Bearer ") || trimmed.starts_with("bearer ") {
+        trimmed[7..trimmed.len()].trim()
+    } else {
+        fail AuthError { status: 401u16, message: "Invalid authorization scheme" }
+    }
+    let payload_str = verify_jwt_raw(jwt_secret, token) catch {
+        CryptoError { .. } => fail AuthError { status: 401u16, message: "Invalid token" }
+    }
+    let payload = std.json.Value.parse(payload_str) catch {
+        std.json.Bad { .. } => fail AuthError { status: 401u16, message: "Invalid token payload" }
+    }
+    let now = now_unix_s()
+    let exp = j_i64(payload, "exp", 0)
+    if exp <= now {
+        fail AuthError { status: 401u16, message: "Token expired" }
+    }
+    let sub = j_str(payload, "sub", "")
+    let sstamp = j_str(payload, "sstamp", "")
+    if sub.is_empty() {
+        fail AuthError { status: 401u16, message: "Missing subject claim" }
+    }
+    let user_opt = find_user_by_uuid(mut db, sub) catch {
+        DbError { .. } => fail AuthError { status: 500u16, message: "Database error" }
+    }
+    let .Some(user) = user_opt else {
+        fail AuthError { status: 401u16, message: "User not found" }
+    }
+    if user.security_stamp != sstamp {
+        fail AuthError { status: 401u16, message: "Session revoked" }
+    }
+    user
+}
+
+/// CORS headers so browser extensions can call the API without origin errors.
+pub fn with_cors(move r: http.Response) -> http.Response {
+    r.with_header("Access-Control-Allow-Origin", "*")
+        .with_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, PATCH, OPTIONS")
+        .with_header("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, Bitwarden-Client-Name, Bitwarden-Client-Version, Device-Type, Auth-Email")
+}

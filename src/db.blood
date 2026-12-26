@@ -1,0 +1,846 @@
+pub struct DbError {
+    pub message: str
+}
+
+/// Unified database connection supporting SQLite (`bsqlite`) and PostgreSQL (`pkg/pg`).
+pub linear enum DbConn {
+    Sqlite(bsqlite.Database)
+    Postgres(pg.Conn)
+}
+
+/// Portable query parameter passed to either SQLite or PostgreSQL.
+pub enum DbParam {
+    Null
+    Text(str)
+    Int(i64)
+}
+
+/// Portable query result row stored as optional strings (NULL -> `.None`).
+pub struct DbRows {
+    pub rows: Vec<Vec<Option<str>>>
+}
+
+pub fn DbRows.len(r: DbRows) -> u64 {
+    r.rows.len()
+}
+
+pub struct User {
+    pub uuid: str
+    pub email: str
+    pub name: str
+    pub password_hash: str
+    pub password_salt: str
+    pub password_iter: i64
+    pub kdf_type: i64
+    pub kdf_iter: i64
+    pub kdf_memory: Option<i64>
+    pub kdf_parallelism: Option<i64>
+    pub akey: str
+    pub private_key: Option<str>
+    pub public_key: Option<str>
+    pub security_stamp: str
+    pub totp_recover: Option<str>
+    pub equivalent_domains: str
+    pub excluded_globals: str
+    pub created_at: str
+    pub updated_at: str
+    pub revision_ms: i64
+}
+
+pub struct Device {
+    pub uuid: str
+    pub user_uuid: str
+    pub name: str
+    pub device_type: i64
+    pub refresh_token: str
+    pub created_at: str
+    pub updated_at: str
+}
+
+pub struct TwoFactor {
+    pub uuid: str
+    pub user_uuid: str
+    pub atype: i64
+    pub enabled: bool
+    pub data: str
+    pub last_used: i64
+}
+
+pub struct CipherRow {
+    pub uuid: str
+    pub user_uuid: str
+    pub folder_uuid: Option<str>
+    pub atype: i64
+    pub data: str
+    pub favorite: bool
+    pub reprompt: i64
+    pub deleted_at: Option<str>
+    pub archived_at: Option<str>
+    pub created_at: str
+    pub updated_at: str
+}
+
+pub struct FolderRow {
+    pub uuid: str
+    pub user_uuid: str
+    pub name: str
+    pub created_at: str
+    pub updated_at: str
+}
+
+fn db_err(msg: str) -> DbError {
+    DbError { message: msg.clone() }
+}
+
+pub fn is_postgres_url(spec: str) -> bool {
+    spec.starts_with("postgres://") || spec.starts_with("postgresql://")
+}
+
+/// Strip `file://`, `file:`, `sqlite://`, or `sqlite:` prefix from a SQLite path.
+pub fn normalize_sqlite_path(spec: str) -> str {
+    if spec.starts_with("file://") {
+        spec[7..spec.len()].clone()
+    } else if spec.starts_with("file:") {
+        spec[5..spec.len()].clone()
+    } else if spec.starts_with("sqlite://") {
+        spec[9..spec.len()].clone()
+    } else if spec.starts_with("sqlite:") {
+        spec[7..spec.len()].clone()
+    } else {
+        spec.clone()
+    }
+}
+
+/// Parse `postgres://[user[:password]@]host[:port]/database[?sslmode=...]` into `pg.Config`.
+pub fn parse_pg_url(url: str) -> pg.Config fails { DbError } {
+    let rest = if url.starts_with("postgresql://") {
+        url[13..url.len()].clone()
+    } else if url.starts_with("postgres://") {
+        url[11..url.len()].clone()
+    } else {
+        fail db_err("invalid postgres URL scheme")
+    }
+
+    let q_idx_opt: Option<u64> = try {
+        .Some(rest.find("?")?)
+    } catch {
+        std.NotFound { .. } => .None
+    }
+    let (body_part, qs) = match q_idx_opt {
+        .Some(qi) => (rest[0..qi].clone(), rest[(qi + 1)..rest.len()].clone())
+        .None => (rest.clone(), "")
+    }
+
+    // Split path (database name) from authority
+    let slash_idx = body_part.find("/") catch {
+        std.NotFound { .. } => fail db_err("postgres URL missing /database")
+    }
+    let authority = body_part[0..slash_idx].clone()
+    let database = url_decode(body_part[(slash_idx + 1)..body_part.len()].clone())
+    if database.is_empty() {
+        fail db_err("postgres URL has empty database name")
+    }
+
+    // Split user:pass from host:port
+    let at_idx_opt: Option<u64> = try {
+        .Some(authority.find("@")?)
+    } catch {
+        std.NotFound { .. } => .None
+    }
+    let (userinfo, hostport) = match at_idx_opt {
+        .Some(ai) => (authority[0..ai].clone(), authority[(ai + 1)..authority.len()].clone())
+        .None => ("", authority.clone())
+    }
+
+    let (user, password) = if userinfo.is_empty() {
+        ("postgres", "")
+    } else {
+        let colon_opt: Option<u64> = try {
+            .Some(userinfo.find(":")?)
+        } catch {
+            std.NotFound { .. } => .None
+        }
+        match colon_opt {
+            .Some(ci) => (url_decode(userinfo[0..ci].clone()), url_decode(userinfo[(ci + 1)..userinfo.len()].clone()))
+            .None => (url_decode(userinfo.clone()), "")
+        }
+    }
+
+    let hp_colon_opt: Option<u64> = try {
+        .Some(hostport.find(":")?)
+    } catch {
+        std.NotFound { .. } => .None
+    }
+    let (host, port) = match hp_colon_opt {
+        .Some(ci) => {
+            let p_str = hostport[(ci + 1)..hostport.len()].clone()
+            let p_num = (std.num.parse_u64(p_str) ?? 5432).to_u16()
+            (hostport[0..ci].clone(), p_num)
+        }
+        .None => (hostport.clone(), 5432u16)
+    }
+
+    let qm = parse_query(qs)
+    let ssl_str = ascii_lower(qm.lookup("sslmode") ?? "prefer")
+    let sslmode = if ssl_str == "disable" {
+        pg.SslMode.Disable
+    } else if ssl_str == "require" {
+        pg.SslMode.Require
+    } else if ssl_str == "verify-full" {
+        pg.SslMode.VerifyFull
+    } else {
+        pg.SslMode.Prefer
+    }
+
+    pg.Config {
+        host: host,
+        port: port,
+        user: user,
+        password: password,
+        database: database,
+        sslmode: sslmode,
+    }
+}
+
+/// Convert `?` placeholders to PostgreSQL `$1`, `$2`, ...
+fn sql_to_pg(sql: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(sql.len() + 16)
+    let idx: u64 = 1
+    for i in 0..sql.len() {
+        let b = sql.byte(i)
+        if b == '?' {
+            out.push_byte('$')
+            out.push_str(std.text.show(idx))
+            idx += 1
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? sql.clone()
+}
+
+pub fn open_db(spec: str) -> DbConn needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { DbError } {
+    if is_postgres_url(spec) {
+        let pg_cfg = parse_pg_url(spec)?
+        let pg_conn = pg.connect(pg_cfg) catch {
+            _ => fail db_err("failed to connect to postgresql")
+        }
+        let conn = DbConn.Postgres(pg_conn)
+        init_schema(mut conn) catch {
+            e => {
+                close_db(move conn)
+                fail e
+            }
+        }
+        return conn
+    }
+    let path = normalize_sqlite_path(spec)
+    ensure_parent_dir(path)
+    let sq = bsqlite.Database.open_rw(path) catch {
+        _ => fail db_err("failed to open sqlite database")
+    }
+    let conn = DbConn.Sqlite(sq)
+    init_schema(mut conn) catch {
+        e => {
+            close_db(move conn)
+            fail e
+        }
+    }
+    conn
+}
+
+pub fn close_db(move conn: DbConn) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    match move conn {
+        .Sqlite(sq) => bsqlite.Database.close(move sq)
+        .Postgres(pc) => pg.Conn.close(move pc)
+    }
+}
+
+fn to_sqlite_params(params: Vec<DbParam>) -> Vec<bsqlite.OwnedVal> {
+    let out = Vec.with_capacity(params.len())
+    for i in 0..params.len() {
+        match params[i] {
+            .Null => out.push(.Null)
+            .Text(s) => out.push(bsqlite.OwnedVal.text(s.clone()))
+            .Int(n) => out.push(.Int(n))
+        }
+    }
+    out
+}
+
+fn to_pg_params(params: Vec<DbParam>) -> Vec<pg.Param> {
+    let out = Vec.with_capacity(params.len())
+    for i in 0..params.len() {
+        match params[i] {
+            .Null => out.push(pg.Param.null())
+            .Text(s) => out.push(pg.Param.text(s.clone()))
+            .Int(n) => out.push(pg.Param.text(std.text.show(n)))
+        }
+    }
+    out
+}
+
+fn db_exec(mut conn: DbConn, sql: str, params: Vec<DbParam>) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+    match move conn {
+        .Sqlite(sq) => {
+            let sp = to_sqlite_params(params)
+            let res: Result<i64, DbError> = try {
+                .Ok(sq.exec_params(sql, sp.view_of()) catch { _ => fail db_err("sqlite exec failed") })
+            } catch {
+                e => .Err(e)
+            }
+            conn = .Sqlite(sq)
+            if res is .Err(e) {
+                fail e
+            }
+        }
+        .Postgres(pc) => {
+            let ps = sql_to_pg(sql)
+            let pp = to_pg_params(params)
+            let res: Result<i64, DbError> = try {
+                .Ok(pc.exec(ps, pp.view_of(), 0, .None) catch { _ => fail db_err("postgres exec failed") })
+            } catch {
+                e => .Err(e)
+            }
+            conn = .Postgres(pc)
+            if res is .Err(e) {
+                fail e
+            }
+        }
+    }
+}
+
+fn sqlite_val_to_opt_str(v: bsqlite.OwnedVal) -> Option<str> {
+    if v.is_null() {
+        return .None
+    }
+    match v {
+        .Null => .None
+        .Int(n) => .Some(std.text.show(n))
+        .Real(f) => .Some(std.text.show(f))
+        .Text(b) => .Some(std.text.from_utf8_slice(b.view_of()) ?? "")
+        .Blob(b) => .Some(std.text.from_utf8_slice(b.view_of()) ?? "")
+    }
+}
+
+fn db_query(mut conn: DbConn, sql: str, params: Vec<DbParam>) -> DbRows needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+    match move conn {
+        .Sqlite(sq) => {
+            let sp = to_sqlite_params(params)
+            let res: Result<DbRows, DbError> = try {
+                let rs = sq.query_params(sql, sp.view_of()) catch { _ => fail db_err("sqlite query failed") }
+                let rows = Vec.with_capacity(rs.len())
+                for i in 0..rs.len() {
+                    let row_out = Vec.new()
+                    let c_count = rs.columns.len()
+                    for j in 0..c_count {
+                        match rs.cell(i, j) {
+                            .Some(cell) => row_out.push(sqlite_val_to_opt_str(cell.clone()))
+                            .None => row_out.push(.None)
+                        }
+                    }
+                    rows.push(row_out)
+                }
+                .Ok(DbRows { rows: rows })
+            } catch {
+                e => .Err(e)
+            }
+            conn = .Sqlite(sq)
+            match res {
+                .Ok(r) => r
+                .Err(e) => fail e
+            }
+        }
+        .Postgres(pc) => {
+            let ps = sql_to_pg(sql)
+            let pp = to_pg_params(params)
+            let res: Result<DbRows, DbError> = try {
+                let rs = pc.query(ps, pp.view_of(), 0, .None) catch { _ => fail db_err("postgres query failed") }
+                let rows = Vec.with_capacity(rs.rows.len())
+                for i in 0..rs.rows.len() {
+                    let src_row = rs.rows[i]
+                    let row_out = Vec.with_capacity(src_row.len())
+                    for j in 0..src_row.len() {
+                        match src_row[j] {
+                            .Some(b) => row_out.push(Option<str>.Some(std.text.from_utf8_slice(b.view_of()) ?? ""))
+                            .None => row_out.push(Option<str>.None)
+                        }
+                    }
+                    rows.push(row_out)
+                }
+                .Ok(DbRows { rows: rows })
+            } catch {
+                e => .Err(e)
+            }
+            conn = .Postgres(pc)
+            match res {
+                .Ok(r) => r
+                .Err(e) => fail e
+            }
+        }
+    }
+}
+
+pub fn init_schema(mut conn: DbConn) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+    let stmts = [
+        "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS users (uuid TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL, password_hash TEXT NOT NULL, password_salt TEXT NOT NULL, password_iter BIGINT NOT NULL, kdf_type BIGINT NOT NULL, kdf_iter BIGINT NOT NULL, kdf_memory BIGINT, kdf_parallelism BIGINT, akey TEXT NOT NULL, private_key TEXT, public_key TEXT, security_stamp TEXT NOT NULL, totp_recover TEXT, equivalent_domains TEXT NOT NULL DEFAULT '[]', excluded_globals TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, revision_ms BIGINT NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS devices (uuid TEXT PRIMARY KEY, user_uuid TEXT NOT NULL, name TEXT NOT NULL, device_type BIGINT NOT NULL, refresh_token TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS twofactor (uuid TEXT PRIMARY KEY, user_uuid TEXT NOT NULL, atype BIGINT NOT NULL, enabled BIGINT NOT NULL, data TEXT NOT NULL, last_used BIGINT NOT NULL DEFAULT 0)",
+        "CREATE TABLE IF NOT EXISTS ciphers (uuid TEXT PRIMARY KEY, user_uuid TEXT NOT NULL, folder_uuid TEXT, atype BIGINT NOT NULL, data TEXT NOT NULL, favorite BIGINT NOT NULL DEFAULT 0, reprompt BIGINT NOT NULL DEFAULT 0, deleted_at TEXT, archived_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS folders (uuid TEXT PRIMARY KEY, user_uuid TEXT NOT NULL, name TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+    ]
+    for i in 0..stmts.len() {
+        db_exec(mut conn, stmts[i], [])?
+    }
+}
+
+fn col_str(rows: DbRows, row: u64, col: u64) -> str {
+    rows.rows[row][col].clone() ?? ""
+}
+
+fn col_opt_str(rows: DbRows, row: u64, col: u64) -> Option<str> {
+    rows.rows[row][col].clone()
+}
+
+fn col_i64(rows: DbRows, row: u64, col: u64) -> i64 {
+    match rows.rows[row][col] {
+        .Some(s) => std.num.parse_i64(s) ?? 0
+        .None => 0
+    }
+}
+
+fn col_opt_i64(rows: DbRows, row: u64, col: u64) -> Option<i64> {
+    match rows.rows[row][col] {
+        .Some(s) => try { .Some(std.num.parse_i64(s)?) } catch { _ => .None }
+        .None => .None
+    }
+}
+
+fn opt_str_param(v: Option<str>) -> DbParam {
+    match v {
+        .Some(s) => .Text(s.clone())
+        .None => .Null
+    }
+}
+
+fn opt_i64_param(v: Option<i64>) -> DbParam {
+    match v {
+        .Some(n) => .Int(n)
+        .None => .Null
+    }
+}
+
+pub fn get_or_create_jwt_secret(mut conn: DbConn) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random } fails { DbError } {
+    let rows = db_query(mut conn, "SELECT value FROM meta WHERE key = ?", [.Text("jwt_secret")])?
+    if rows.len() > 0 {
+        let s = col_str(rows, 0, 0)
+        if !s.is_empty() {
+            return s
+        }
+    }
+    let secret = random_hex(32) catch {
+        CryptoError { .. } => fail db_err("failed to generate jwt secret")
+    }
+    db_exec(
+        mut conn,
+        "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+        [.Text("jwt_secret"), .Text(secret.clone())],
+    )?
+    secret
+}
+
+fn read_user_row(rows: DbRows, r: u64) -> User {
+    User {
+        uuid: col_str(rows, r, 0),
+        email: col_str(rows, r, 1),
+        name: col_str(rows, r, 2),
+        password_hash: col_str(rows, r, 3),
+        password_salt: col_str(rows, r, 4),
+        password_iter: col_i64(rows, r, 5),
+        kdf_type: col_i64(rows, r, 6),
+        kdf_iter: col_i64(rows, r, 7),
+        kdf_memory: col_opt_i64(rows, r, 8),
+        kdf_parallelism: col_opt_i64(rows, r, 9),
+        akey: col_str(rows, r, 10),
+        private_key: col_opt_str(rows, r, 11),
+        public_key: col_opt_str(rows, r, 12),
+        security_stamp: col_str(rows, r, 13),
+        totp_recover: col_opt_str(rows, r, 14),
+        equivalent_domains: col_str(rows, r, 15),
+        excluded_globals: col_str(rows, r, 16),
+        created_at: col_str(rows, r, 17),
+        updated_at: col_str(rows, r, 18),
+        revision_ms: col_i64(rows, r, 19),
+    }
+}
+
+pub fn find_user_by_email(mut conn: DbConn, email: str) -> Option<User> needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+    let norm = ascii_lower(email.trim())
+    let rows = db_query(
+        mut conn,
+        "SELECT uuid, email, name, password_hash, password_salt, password_iter, kdf_type, kdf_iter, kdf_memory, kdf_parallelism, akey, private_key, public_key, security_stamp, totp_recover, equivalent_domains, excluded_globals, created_at, updated_at, revision_ms FROM users WHERE email = ?",
+        [.Text(norm)],
+    )?
+    if rows.len() == 0 { return .None }
+    .Some(read_user_row(rows, 0))
+}
+
+pub fn find_user_by_uuid(mut conn: DbConn, uuid: str) -> Option<User> needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+    let rows = db_query(
+        mut conn,
+        "SELECT uuid, email, name, password_hash, password_salt, password_iter, kdf_type, kdf_iter, kdf_memory, kdf_parallelism, akey, private_key, public_key, security_stamp, totp_recover, equivalent_domains, excluded_globals, created_at, updated_at, revision_ms FROM users WHERE uuid = ?",
+        [.Text(uuid.clone())],
+    )?
+    if rows.len() == 0 { return .None }
+    .Some(read_user_row(rows, 0))
+}
+
+pub fn list_users(mut conn: DbConn) -> Vec<User> needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+    let rows = db_query(
+        mut conn,
+        "SELECT uuid, email, name, password_hash, password_salt, password_iter, kdf_type, kdf_iter, kdf_memory, kdf_parallelism, akey, private_key, public_key, security_stamp, totp_recover, equivalent_domains, excluded_globals, created_at, updated_at, revision_ms FROM users ORDER BY email",
+        [],
+    )?
+    let out = Vec.with_capacity(rows.len())
+    for i in 0..rows.len() {
+        out.push(read_user_row(rows, i))
+    }
+    out
+}
+
+pub fn insert_user(mut conn: DbConn, u: User) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+    db_exec(
+        mut conn,
+        "INSERT INTO users (uuid, email, name, password_hash, password_salt, password_iter, kdf_type, kdf_iter, kdf_memory, kdf_parallelism, akey, private_key, public_key, security_stamp, totp_recover, equivalent_domains, excluded_globals, created_at, updated_at, revision_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            .Text(u.uuid.clone()),
+            .Text(ascii_lower(u.email.trim())),
+            .Text(u.name.clone()),
+            .Text(u.password_hash.clone()),
+            .Text(u.password_salt.clone()),
+            .Int(u.password_iter),
+            .Int(u.kdf_type),
+            .Int(u.kdf_iter),
+            opt_i64_param(u.kdf_memory),
+            opt_i64_param(u.kdf_parallelism),
+            .Text(u.akey.clone()),
+            opt_str_param(u.private_key.clone()),
+            opt_str_param(u.public_key.clone()),
+            .Text(u.security_stamp.clone()),
+            opt_str_param(u.totp_recover.clone()),
+            .Text(u.equivalent_domains.clone()),
+            .Text(u.excluded_globals.clone()),
+            .Text(u.created_at.clone()),
+            .Text(u.updated_at.clone()),
+            .Int(u.revision_ms),
+        ],
+    )?
+}
+
+pub fn update_user(mut conn: DbConn, u: User) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+    db_exec(
+        mut conn,
+        "UPDATE users SET name = ?, password_hash = ?, password_salt = ?, password_iter = ?, kdf_type = ?, kdf_iter = ?, kdf_memory = ?, kdf_parallelism = ?, akey = ?, private_key = ?, public_key = ?, security_stamp = ?, totp_recover = ?, equivalent_domains = ?, excluded_globals = ?, updated_at = ?, revision_ms = ? WHERE uuid = ?",
+        [
+            .Text(u.name.clone()),
+            .Text(u.password_hash.clone()),
+            .Text(u.password_salt.clone()),
+            .Int(u.password_iter),
+            .Int(u.kdf_type),
+            .Int(u.kdf_iter),
+            opt_i64_param(u.kdf_memory),
+            opt_i64_param(u.kdf_parallelism),
+            .Text(u.akey.clone()),
+            opt_str_param(u.private_key.clone()),
+            opt_str_param(u.public_key.clone()),
+            .Text(u.security_stamp.clone()),
+            opt_str_param(u.totp_recover.clone()),
+            .Text(u.equivalent_domains.clone()),
+            .Text(u.excluded_globals.clone()),
+            .Text(u.updated_at.clone()),
+            .Int(u.revision_ms),
+            .Text(u.uuid.clone()),
+        ],
+    )?
+}
+
+pub fn bump_user_revision(mut conn: DbConn, user_uuid: str, now_iso: str, rev_ms: i64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+    db_exec(
+        mut conn,
+        "UPDATE users SET updated_at = ?, revision_ms = ? WHERE uuid = ?",
+        [.Text(now_iso.clone()), .Int(rev_ms), .Text(user_uuid.clone())],
+    )?
+}
+
+pub fn delete_user_by_email(mut conn: DbConn, email: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+    let user_opt = find_user_by_email(mut conn, email)?
+    let .Some(u) = user_opt else { return false }
+    db_exec(mut conn, "DELETE FROM ciphers WHERE user_uuid = ?", [.Text(u.uuid.clone())])?
+    db_exec(mut conn, "DELETE FROM folders WHERE user_uuid = ?", [.Text(u.uuid.clone())])?
+    db_exec(mut conn, "DELETE FROM devices WHERE user_uuid = ?", [.Text(u.uuid.clone())])?
+    db_exec(mut conn, "DELETE FROM twofactor WHERE user_uuid = ?", [.Text(u.uuid.clone())])?
+    db_exec(mut conn, "DELETE FROM users WHERE uuid = ?", [.Text(u.uuid)])?
+    true
+}
+
+// --- Devices ---
+
+pub fn upsert_device(mut conn: DbConn, d: Device) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+    db_exec(
+        mut conn,
+        "INSERT INTO devices (uuid, user_uuid, name, device_type, refresh_token, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (uuid) DO UPDATE SET user_uuid = EXCLUDED.user_uuid, name = EXCLUDED.name, device_type = EXCLUDED.device_type, refresh_token = EXCLUDED.refresh_token, updated_at = EXCLUDED.updated_at",
+        [
+            .Text(d.uuid.clone()),
+            .Text(d.user_uuid.clone()),
+            .Text(d.name.clone()),
+            .Int(d.device_type),
+            .Text(d.refresh_token.clone()),
+            .Text(d.created_at.clone()),
+            .Text(d.updated_at.clone()),
+        ],
+    )?
+}
+
+pub fn find_device_by_refresh_token(mut conn: DbConn, token: str) -> Option<Device> needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+    let rows = db_query(
+        mut conn,
+        "SELECT uuid, user_uuid, name, device_type, refresh_token, created_at, updated_at FROM devices WHERE refresh_token = ?",
+        [.Text(token.clone())],
+    )?
+    if rows.len() == 0 { return .None }
+    .Some(Device {
+        uuid: col_str(rows, 0, 0),
+        user_uuid: col_str(rows, 0, 1),
+        name: col_str(rows, 0, 2),
+        device_type: col_i64(rows, 0, 3),
+        refresh_token: col_str(rows, 0, 4),
+        created_at: col_str(rows, 0, 5),
+        updated_at: col_str(rows, 0, 6),
+    })
+}
+
+pub fn delete_devices_for_user(mut conn: DbConn, user_uuid: str) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+    db_exec(mut conn, "DELETE FROM devices WHERE user_uuid = ?", [.Text(user_uuid.clone())])?
+}
+
+pub fn user_has_device(mut conn: DbConn, email: str, device_id: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+    let u_opt = find_user_by_email(mut conn, email)?
+    let .Some(u) = u_opt else { return false }
+    let rows = db_query(
+        mut conn,
+        "SELECT uuid FROM devices WHERE user_uuid = ? AND uuid = ?",
+        [.Text(u.uuid), .Text(device_id.clone())],
+    )?
+    rows.len() > 0
+}
+
+// --- TwoFactor ---
+
+pub fn find_twofactor(mut conn: DbConn, user_uuid: str, atype: i64) -> Option<TwoFactor> needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+    let rows = db_query(
+        mut conn,
+        "SELECT uuid, user_uuid, atype, enabled, data, last_used FROM twofactor WHERE user_uuid = ? AND atype = ?",
+        [.Text(user_uuid.clone()), .Int(atype)],
+    )?
+    if rows.len() == 0 { return .None }
+    .Some(TwoFactor {
+        uuid: col_str(rows, 0, 0),
+        user_uuid: col_str(rows, 0, 1),
+        atype: col_i64(rows, 0, 2),
+        enabled: col_i64(rows, 0, 3) != 0,
+        data: col_str(rows, 0, 4),
+        last_used: col_i64(rows, 0, 5),
+    })
+}
+
+pub fn list_twofactor_for_user(mut conn: DbConn, user_uuid: str) -> Vec<TwoFactor> needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+    let rows = db_query(
+        mut conn,
+        "SELECT uuid, user_uuid, atype, enabled, data, last_used FROM twofactor WHERE user_uuid = ?",
+        [.Text(user_uuid.clone())],
+    )?
+    let out = Vec.with_capacity(rows.len())
+    for i in 0..rows.len() {
+        out.push(TwoFactor {
+            uuid: col_str(rows, i, 0),
+            user_uuid: col_str(rows, i, 1),
+            atype: col_i64(rows, i, 2),
+            enabled: col_i64(rows, i, 3) != 0,
+            data: col_str(rows, i, 4),
+            last_used: col_i64(rows, i, 5),
+        })
+    }
+    out
+}
+
+pub fn upsert_twofactor(mut conn: DbConn, tf: TwoFactor) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+    db_exec(
+        mut conn,
+        "DELETE FROM twofactor WHERE user_uuid = ? AND atype = ?",
+        [.Text(tf.user_uuid.clone()), .Int(tf.atype)],
+    )?
+    db_exec(
+        mut conn,
+        "INSERT INTO twofactor (uuid, user_uuid, atype, enabled, data, last_used) VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            .Text(tf.uuid.clone()),
+            .Text(tf.user_uuid.clone()),
+            .Int(tf.atype),
+            .Int(if tf.enabled { 1 } else { 0 }),
+            .Text(tf.data.clone()),
+            .Int(tf.last_used),
+        ],
+    )?
+}
+
+pub fn delete_twofactor(mut conn: DbConn, user_uuid: str, atype: i64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+    db_exec(
+        mut conn,
+        "DELETE FROM twofactor WHERE user_uuid = ? AND atype = ?",
+        [.Text(user_uuid.clone()), .Int(atype)],
+    )?
+}
+
+// --- Folders ---
+
+pub fn list_folders_for_user(mut conn: DbConn, user_uuid: str) -> Vec<FolderRow> needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+    let rows = db_query(
+        mut conn,
+        "SELECT uuid, user_uuid, name, created_at, updated_at FROM folders WHERE user_uuid = ?",
+        [.Text(user_uuid.clone())],
+    )?
+    let out = Vec.with_capacity(rows.len())
+    for i in 0..rows.len() {
+        out.push(FolderRow {
+            uuid: col_str(rows, i, 0),
+            user_uuid: col_str(rows, i, 1),
+            name: col_str(rows, i, 2),
+            created_at: col_str(rows, i, 3),
+            updated_at: col_str(rows, i, 4),
+        })
+    }
+    out
+}
+
+pub fn find_folder(mut conn: DbConn, uuid: str, user_uuid: str) -> Option<FolderRow> needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+    let rows = db_query(
+        mut conn,
+        "SELECT uuid, user_uuid, name, created_at, updated_at FROM folders WHERE uuid = ? AND user_uuid = ?",
+        [.Text(uuid.clone()), .Text(user_uuid.clone())],
+    )?
+    if rows.len() == 0 { return .None }
+    .Some(FolderRow {
+        uuid: col_str(rows, 0, 0),
+        user_uuid: col_str(rows, 0, 1),
+        name: col_str(rows, 0, 2),
+        created_at: col_str(rows, 0, 3),
+        updated_at: col_str(rows, 0, 4),
+    })
+}
+
+pub fn upsert_folder(mut conn: DbConn, f: FolderRow) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+    db_exec(
+        mut conn,
+        "INSERT INTO folders (uuid, user_uuid, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (uuid) DO UPDATE SET name = EXCLUDED.name, updated_at = EXCLUDED.updated_at",
+        [
+            .Text(f.uuid.clone()),
+            .Text(f.user_uuid.clone()),
+            .Text(f.name.clone()),
+            .Text(f.created_at.clone()),
+            .Text(f.updated_at.clone()),
+        ],
+    )?
+}
+
+pub fn delete_folder(mut conn: DbConn, uuid: str, user_uuid: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+    let existing = find_folder(mut conn, uuid.clone(), user_uuid.clone())?
+    if existing.is_none() { return false }
+    db_exec(
+        mut conn,
+        "UPDATE ciphers SET folder_uuid = NULL WHERE folder_uuid = ? AND user_uuid = ?",
+        [.Text(uuid.clone()), .Text(user_uuid.clone())],
+    )?
+    db_exec(
+        mut conn,
+        "DELETE FROM folders WHERE uuid = ? AND user_uuid = ?",
+        [.Text(uuid.clone()), .Text(user_uuid.clone())],
+    )?
+    true
+}
+
+// --- Ciphers ---
+
+fn read_cipher_row(rows: DbRows, r: u64) -> CipherRow {
+    CipherRow {
+        uuid: col_str(rows, r, 0),
+        user_uuid: col_str(rows, r, 1),
+        folder_uuid: col_opt_str(rows, r, 2),
+        atype: col_i64(rows, r, 3),
+        data: col_str(rows, r, 4),
+        favorite: col_i64(rows, r, 5) != 0,
+        reprompt: col_i64(rows, r, 6),
+        deleted_at: col_opt_str(rows, r, 7),
+        archived_at: col_opt_str(rows, r, 8),
+        created_at: col_str(rows, r, 9),
+        updated_at: col_str(rows, r, 10),
+    }
+}
+
+pub fn list_ciphers_for_user(mut conn: DbConn, user_uuid: str) -> Vec<CipherRow> needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+    let rows = db_query(
+        mut conn,
+        "SELECT uuid, user_uuid, folder_uuid, atype, data, favorite, reprompt, deleted_at, archived_at, created_at, updated_at FROM ciphers WHERE user_uuid = ?",
+        [.Text(user_uuid.clone())],
+    )?
+    let out = Vec.with_capacity(rows.len())
+    for i in 0..rows.len() {
+        out.push(read_cipher_row(rows, i))
+    }
+    out
+}
+
+pub fn find_cipher(mut conn: DbConn, uuid: str, user_uuid: str) -> Option<CipherRow> needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+    let rows = db_query(
+        mut conn,
+        "SELECT uuid, user_uuid, folder_uuid, atype, data, favorite, reprompt, deleted_at, archived_at, created_at, updated_at FROM ciphers WHERE uuid = ? AND user_uuid = ?",
+        [.Text(uuid.clone()), .Text(user_uuid.clone())],
+    )?
+    if rows.len() == 0 { return .None }
+    .Some(read_cipher_row(rows, 0))
+}
+
+pub fn upsert_cipher(mut conn: DbConn, c: CipherRow) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+    db_exec(
+        mut conn,
+        "INSERT INTO ciphers (uuid, user_uuid, folder_uuid, atype, data, favorite, reprompt, deleted_at, archived_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (uuid) DO UPDATE SET folder_uuid = EXCLUDED.folder_uuid, atype = EXCLUDED.atype, data = EXCLUDED.data, favorite = EXCLUDED.favorite, reprompt = EXCLUDED.reprompt, deleted_at = EXCLUDED.deleted_at, archived_at = EXCLUDED.archived_at, updated_at = EXCLUDED.updated_at",
+        [
+            .Text(c.uuid.clone()),
+            .Text(c.user_uuid.clone()),
+            opt_str_param(c.folder_uuid.clone()),
+            .Int(c.atype),
+            .Text(c.data.clone()),
+            .Int(if c.favorite { 1 } else { 0 }),
+            .Int(c.reprompt),
+            opt_str_param(c.deleted_at.clone()),
+            opt_str_param(c.archived_at.clone()),
+            .Text(c.created_at.clone()),
+            .Text(c.updated_at.clone()),
+        ],
+    )?
+}
+
+pub fn delete_cipher(mut conn: DbConn, uuid: str, user_uuid: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+    let existing = find_cipher(mut conn, uuid.clone(), user_uuid.clone())?
+    if existing.is_none() { return false }
+    db_exec(
+        mut conn,
+        "DELETE FROM ciphers WHERE uuid = ? AND user_uuid = ?",
+        [.Text(uuid.clone()), .Text(user_uuid.clone())],
+    )?
+    true
+}
+
+pub fn purge_ciphers_for_user(mut conn: DbConn, user_uuid: str) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+    db_exec(mut conn, "DELETE FROM ciphers WHERE user_uuid = ?", [.Text(user_uuid.clone())])?
+}

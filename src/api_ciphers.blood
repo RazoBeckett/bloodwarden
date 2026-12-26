@@ -1,0 +1,398 @@
+/// Format a CipherRow into the JSON shape expected by Bitwarden clients.
+/// All encrypted fields inside `c.data` (including `login.fido2Credentials` for passkeys,
+/// `login.totp`, `uris`, `card`, `identity`, `secureNote`, `sshKey`, `fields`, etc.) are
+/// preserved verbatim so nothing is ever stripped.
+pub fn cipher_json(c: CipherRow) -> str {
+    let id_j = json_str(c.uuid)
+    let user_j = json_str(c.user_uuid)
+    let folder_j = json_opt_str(c.folder_uuid)
+    let fav_s = json_bool(c.favorite)
+    let del_j = json_opt_str(c.deleted_at)
+    let arch_j = json_opt_str(c.archived_at)
+    let created_j = json_str(c.created_at)
+    let updated_j = json_str(c.updated_at)
+
+    // Parse the stored encrypted data blob and merge server-controlled metadata fields
+    let parsed = std.json.Value.parse(c.data) catch {
+        std.json.Bad { .. } => {
+            return "{\"id\":$id_j,\"organizationId\":null,\"folderId\":$folder_j,\"type\":${c.atype},\"name\":null,\"notes\":null,\"favorite\":$fav_s,\"reprompt\":${c.reprompt},\"fields\":null,\"login\":null,\"secureNote\":null,\"card\":null,\"identity\":null,\"sshKey\":null,\"attachments\":null,\"passwordHistory\":null,\"edit\":true,\"viewPassword\":true,\"permissions\":{\"delete\":true,\"restore\":true},\"organizationUseTotp\":false,\"creationDate\":$created_j,\"revisionDate\":$updated_j,\"deletedDate\":$del_j,\"archivedDate\":$arch_j,\"collectionIds\":[],\"object\":\"cipherDetails\"}"
+        }
+    }
+
+    let name_j = match parsed.get_view("name") { .Some(x) => x.encode(), .None => "null" }
+    let notes_j = match parsed.get_view("notes") { .Some(x) => x.encode(), .None => "null" }
+    let key_j = match parsed.get_view("key") { .Some(x) => x.encode(), .None => "null" }
+    let fields_j = match parsed.get_view("fields") { .Some(x) => x.encode(), .None => "null" }
+    let login_j = match parsed.get_view("login") { .Some(x) => x.encode(), .None => "null" }
+    let note_j = match parsed.get_view("secureNote") { .Some(x) => x.encode(), .None => "null" }
+    let card_j = match parsed.get_view("card") { .Some(x) => x.encode(), .None => "null" }
+    let ident_j = match parsed.get_view("identity") { .Some(x) => x.encode(), .None => "null" }
+    let ssh_j = match parsed.get_view("sshKey") { .Some(x) => x.encode(), .None => "null" }
+    let pwh_j = match parsed.get_view("passwordHistory") { .Some(x) => x.encode(), .None => "null" }
+    let _ = user_j
+
+    "{\"id\":$id_j,\"organizationId\":null,\"folderId\":$folder_j,\"type\":${c.atype},\"name\":$name_j,\"notes\":$notes_j,\"key\":$key_j,\"favorite\":$fav_s,\"reprompt\":${c.reprompt},\"fields\":$fields_j,\"login\":$login_j,\"secureNote\":$note_j,\"card\":$card_j,\"identity\":$ident_j,\"sshKey\":$ssh_j,\"attachments\":null,\"passwordHistory\":$pwh_j,\"edit\":true,\"viewPassword\":true,\"permissions\":{\"delete\":true,\"restore\":true},\"organizationUseTotp\":false,\"creationDate\":$created_j,\"revisionDate\":$updated_j,\"deletedDate\":$del_j,\"archivedDate\":$arch_j,\"collectionIds\":[],\"object\":\"cipherDetails\"}"
+}
+
+fn cipher_from_json(user_uuid: str, existing_uuid: Option<str>, existing_created: Option<str>, v: std.json.Value, now_iso: str) -> CipherRow needs { std.sys.Random } fails { CryptoError } {
+    let uuid = match existing_uuid {
+        .Some(id) => id.clone()
+        .None => random_uuid()?
+    }
+    let created = match existing_created {
+        .Some(ts) => ts.clone()
+        .None => now_iso.clone()
+    }
+    // Accept either direct cipher object or { "cipher": { ... } } wrapper (from /ciphers/create)
+    let has_wrapper = match v.get_view("cipher") {
+        .Some(c) => c.is_object()
+        .None => false
+    }
+    let inner = if has_wrapper {
+        v.get("cipher") catch { std.NotFound { .. } => v.clone() }
+    } else {
+        v.clone()
+    }
+    CipherRow {
+        uuid: uuid,
+        user_uuid: user_uuid.clone(),
+        folder_uuid: j_opt_str(inner, "folderId"),
+        atype: j_i64(inner, "type", 1),
+        data: inner.encode(),
+        favorite: j_bool(inner, "favorite", false),
+        reprompt: j_i64(inner, "reprompt", 0),
+        deleted_at: .None,
+        archived_at: .None,
+        created_at: created,
+        updated_at: now_iso.clone(),
+    }
+}
+
+/// GET /api/ciphers
+pub fn handle_list_ciphers(mut db: DbConn, u: User) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    let ciphers = list_ciphers_for_user(mut db, u.uuid) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("{\"data\":[")
+    for i in 0..ciphers.len() {
+        if i > 0 { buf.push_byte(',') }
+        buf.push_str(cipher_json(ciphers[i]))
+    }
+    buf.push_str("],\"object\":\"list\",\"continuationToken\":null}")
+    resp_ok_json(buf.to_str() ?? "{\"data\":[],\"object\":\"list\",\"continuationToken\":null}")
+}
+
+/// GET /api/ciphers/<id> (and /details)
+pub fn handle_get_cipher(mut db: DbConn, u: User, cipher_id: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    let c_opt = find_cipher(mut db, cipher_id, u.uuid) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    let .Some(c) = c_opt else {
+        return resp_error(404u16, "Cipher doesn't exist")
+    }
+    resp_ok_json(cipher_json(c))
+}
+
+/// POST /api/ciphers (and /api/ciphers/create)
+pub fn handle_create_cipher(mut db: DbConn, u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let v = std.json.Value.parse(body) catch {
+        std.json.Bad { .. } => return resp_error(400u16, "Invalid JSON")
+    }
+    let now_iso = now_rfc3339()
+    let now_ms = now_unix_ms()
+    let row = cipher_from_json(u.uuid.clone(), .None, .None, v, now_iso.clone()) catch {
+        CryptoError { .. } => return resp_error(500u16, "RNG error")
+    }
+    upsert_cipher(mut db, row.clone()) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    bump_user_revision(mut db, u.uuid, now_iso, now_ms) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    resp_ok_json(cipher_json(row))
+}
+
+/// PUT/POST /api/ciphers/<id> (and /partial)
+pub fn handle_update_cipher(mut db: DbConn, u: User, cipher_id: str, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let existing_opt = find_cipher(mut db, cipher_id.clone(), u.uuid.clone()) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    let .Some(existing) = existing_opt else {
+        return resp_error(404u16, "Cipher doesn't exist")
+    }
+    let v = std.json.Value.parse(body) catch {
+        std.json.Bad { .. } => return resp_error(400u16, "Invalid JSON")
+    }
+    let now_iso = now_rfc3339()
+    let now_ms = now_unix_ms()
+    let row = cipher_from_json(u.uuid.clone(), .Some(existing.uuid), .Some(existing.created_at), v, now_iso.clone()) catch {
+        CryptoError { .. } => return resp_error(500u16, "RNG error")
+    }
+    row.deleted_at = existing.deleted_at
+    row.archived_at = existing.archived_at
+    upsert_cipher(mut db, row.clone()) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    bump_user_revision(mut db, u.uuid, now_iso, now_ms) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    resp_ok_json(cipher_json(row))
+}
+
+/// DELETE /api/ciphers/<id> (permanent delete)
+pub fn handle_delete_cipher(mut db: DbConn, u: User, cipher_id: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let deleted = delete_cipher(mut db, cipher_id, u.uuid.clone()) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    if !deleted {
+        return resp_error(404u16, "Cipher doesn't exist")
+    }
+    bump_user_revision(mut db, u.uuid, now_rfc3339(), now_unix_ms()) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    resp_empty_json()
+}
+
+/// PUT/POST /api/ciphers/<id>/delete (soft delete to trash)
+pub fn handle_soft_delete_cipher(mut db: DbConn, u: User, cipher_id: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let c_opt = find_cipher(mut db, cipher_id, u.uuid.clone()) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    let .Some(c) = c_opt else {
+        return resp_error(404u16, "Cipher doesn't exist")
+    }
+    let now_iso = now_rfc3339()
+    let now_ms = now_unix_ms()
+    c.deleted_at = .Some(now_iso.clone())
+    c.updated_at = now_iso.clone()
+    upsert_cipher(mut db, c) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    bump_user_revision(mut db, u.uuid, now_iso, now_ms) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    resp_empty_json()
+}
+
+/// PUT /api/ciphers/<id>/restore
+pub fn handle_restore_cipher(mut db: DbConn, u: User, cipher_id: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let c_opt = find_cipher(mut db, cipher_id, u.uuid.clone()) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    let .Some(c) = c_opt else {
+        return resp_error(404u16, "Cipher doesn't exist")
+    }
+    let now_iso = now_rfc3339()
+    let now_ms = now_unix_ms()
+    c.deleted_at = .None
+    c.updated_at = now_iso.clone()
+    upsert_cipher(mut db, c.clone()) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    bump_user_revision(mut db, u.uuid, now_iso, now_ms) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    resp_ok_json(cipher_json(c))
+}
+
+/// PUT /api/ciphers/<id>/archive and /unarchive
+pub fn handle_set_archive_cipher(mut db: DbConn, u: User, cipher_id: str, archive: bool) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let c_opt = find_cipher(mut db, cipher_id, u.uuid.clone()) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    let .Some(c) = c_opt else {
+        return resp_error(404u16, "Cipher doesn't exist")
+    }
+    let now_iso = now_rfc3339()
+    let now_ms = now_unix_ms()
+    c.archived_at = if archive { .Some(now_iso.clone()) } else { .None }
+    c.updated_at = now_iso.clone()
+    upsert_cipher(mut db, c.clone()) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    bump_user_revision(mut db, u.uuid, now_iso, now_ms) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    resp_ok_json(cipher_json(c))
+}
+
+/// POST /api/ciphers/purge
+pub fn handle_purge_ciphers(mut db: DbConn, u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let v = std.json.Value.parse(body) catch {
+        std.json.Bad { .. } => return resp_error(400u16, "Invalid JSON")
+    }
+    let pw_hash = j_str(v, "masterPasswordHash", "")
+    if !verify_server_password(pw_hash, u.password_salt, u.password_hash, u.password_iter.to_u32()) {
+        return resp_error(400u16, "Invalid password")
+    }
+    purge_ciphers_for_user(mut db, u.uuid.clone()) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    bump_user_revision(mut db, u.uuid, now_rfc3339(), now_unix_ms()) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    resp_empty_json()
+}
+
+/// POST/PUT /api/ciphers/move
+pub fn handle_move_ciphers(mut db: DbConn, u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let v = std.json.Value.parse(body) catch {
+        std.json.Bad { .. } => return resp_error(400u16, "Invalid JSON")
+    }
+    let folder_id = j_opt_str(v, "folderId")
+    let ids_opt = v.get_view("ids")
+    let now_iso = now_rfc3339()
+    let now_ms = now_unix_ms()
+    if ids_opt is .Some(ids) {
+        for i in 0..ids.len() {
+            if ids.at_view(i) is .Some(item) {
+                if item.as_str() is .Some(id) {
+                    let found_c = find_cipher(mut db, id, u.uuid.clone()) catch { DbError { .. } => .None }
+                    if found_c is .Some(c) {
+                        c.folder_uuid = folder_id.clone()
+                        c.updated_at = now_iso.clone()
+                        upsert_cipher(mut db, c) catch { DbError { .. } => () }
+                    }
+                }
+            }
+        }
+    }
+    bump_user_revision(mut db, u.uuid, now_iso, now_ms) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    resp_empty_json()
+}
+
+/// POST/PUT/DELETE /api/ciphers/delete and DELETE /api/ciphers (bulk soft or hard delete)
+pub fn handle_bulk_delete_ciphers(mut db: DbConn, u: User, body: str, permanent: bool) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let v = std.json.Value.parse(body) catch {
+        std.json.Bad { .. } => return resp_error(400u16, "Invalid JSON")
+    }
+    let now_iso = now_rfc3339()
+    let now_ms = now_unix_ms()
+    if v.get_view("ids") is .Some(ids) {
+        for i in 0..ids.len() {
+            if ids.at_view(i) is .Some(item) {
+                if item.as_str() is .Some(id) {
+                    if permanent {
+                        let _ = delete_cipher(mut db, id, u.uuid.clone()) catch { DbError { .. } => false }
+                    } else {
+                        let found_c = find_cipher(mut db, id, u.uuid.clone()) catch { DbError { .. } => .None }
+                        if found_c is .Some(c) {
+                            c.deleted_at = .Some(now_iso.clone())
+                            c.updated_at = now_iso.clone()
+                            upsert_cipher(mut db, c) catch { DbError { .. } => () }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    bump_user_revision(mut db, u.uuid, now_iso, now_ms) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    resp_empty_json()
+}
+
+/// PUT /api/ciphers/restore (bulk restore)
+pub fn handle_bulk_restore_ciphers(mut db: DbConn, u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let v = std.json.Value.parse(body) catch {
+        std.json.Bad { .. } => return resp_error(400u16, "Invalid JSON")
+    }
+    let now_iso = now_rfc3339()
+    let now_ms = now_unix_ms()
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("{\"data\":[")
+    let count: u64 = 0
+    if v.get_view("ids") is .Some(ids) {
+        for i in 0..ids.len() {
+            if ids.at_view(i) is .Some(item) {
+                if item.as_str() is .Some(id) {
+                    let found_c = find_cipher(mut db, id, u.uuid.clone()) catch { DbError { .. } => .None }
+                    if found_c is .Some(c) {
+                        c.deleted_at = .None
+                        c.updated_at = now_iso.clone()
+                        upsert_cipher(mut db, c.clone()) catch { DbError { .. } => () }
+                        if count > 0 { buf.push_byte(',') }
+                        buf.push_str(cipher_json(c))
+                        count += 1
+                    }
+                }
+            }
+        }
+    }
+    buf.push_str("],\"object\":\"list\",\"continuationToken\":null}")
+    bump_user_revision(mut db, u.uuid, now_iso, now_ms) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    resp_ok_json(buf.to_str() ?? "{\"data\":[],\"object\":\"list\",\"continuationToken\":null}")
+}
+
+/// PUT /api/ciphers/archive and /api/ciphers/unarchive (bulk)
+pub fn handle_bulk_archive_ciphers(mut db: DbConn, u: User, body: str, archive: bool) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let v = std.json.Value.parse(body) catch {
+        std.json.Bad { .. } => return resp_error(400u16, "Invalid JSON")
+    }
+    let now_iso = now_rfc3339()
+    let now_ms = now_unix_ms()
+    if v.get_view("ids") is .Some(ids) {
+        for i in 0..ids.len() {
+            if ids.at_view(i) is .Some(item) {
+                if item.as_str() is .Some(id) {
+                    let found_c = find_cipher(mut db, id, u.uuid.clone()) catch { DbError { .. } => .None }
+                    if found_c is .Some(c) {
+                        c.archived_at = if archive { .Some(now_iso.clone()) } else { .None }
+                        c.updated_at = now_iso.clone()
+                        upsert_cipher(mut db, c) catch { DbError { .. } => () }
+                    }
+                }
+            }
+        }
+    }
+    bump_user_revision(mut db, u.uuid, now_iso, now_ms) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    resp_empty_json()
+}
+
+/// POST /api/ciphers/import
+pub fn handle_import_ciphers(mut db: DbConn, u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let v = std.json.Value.parse(body) catch {
+        std.json.Bad { .. } => return resp_error(400u16, "Invalid JSON")
+    }
+    let now_iso = now_rfc3339()
+    let now_ms = now_unix_ms()
+    let folder_ids = Vec.new()
+    if v.get_view("folders") is .Some(folders) {
+        for i in 0..folders.len() {
+            if folders.at_view(i) is .Some(f) {
+                let name = j_str(f, "name", "")
+                let fid = random_uuid() catch { CryptoError { .. } => continue }
+                upsert_folder(mut db, FolderRow {
+                    uuid: fid.clone(),
+                    user_uuid: u.uuid.clone(),
+                    name: name,
+                    created_at: now_iso.clone(),
+                    updated_at: now_iso.clone(),
+                }) catch { DbError { .. } => () }
+                folder_ids.push(fid)
+            }
+        }
+    }
+    if v.get_view("ciphers") is .Some(ciphers) {
+        for i in 0..ciphers.len() {
+            if ciphers.at_view(i) is .Some(c) {
+                let row = cipher_from_json(u.uuid.clone(), .None, .None, c, now_iso.clone()) catch {
+                    CryptoError { .. } => continue
+                }
+                upsert_cipher(mut db, row) catch { DbError { .. } => () }
+            }
+        }
+    }
+    let _ = folder_ids
+    bump_user_revision(mut db, u.uuid, now_iso, now_ms) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    resp_empty_json()
+}

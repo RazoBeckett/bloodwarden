@@ -1,0 +1,99 @@
+pub fn folder_json(f: FolderRow) -> str {
+    let id_j = json_str(f.uuid)
+    let name_j = json_str(f.name)
+    let rev_j = json_str(f.updated_at)
+    "{\"id\":$id_j,\"name\":$name_j,\"revisionDate\":$rev_j,\"object\":\"folder\"}"
+}
+
+/// GET /api/folders
+pub fn handle_list_folders(mut db: DbConn, u: User) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    let folders = list_folders_for_user(mut db, u.uuid) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("{\"data\":[")
+    for i in 0..folders.len() {
+        if i > 0 { buf.push_byte(',') }
+        buf.push_str(folder_json(folders[i]))
+    }
+    buf.push_str("],\"object\":\"list\",\"continuationToken\":null}")
+    resp_ok_json(buf.to_str() ?? "{\"data\":[],\"object\":\"list\",\"continuationToken\":null}")
+}
+
+/// GET /api/folders/<id>
+pub fn handle_get_folder(mut db: DbConn, u: User, folder_id: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    let f_opt = find_folder(mut db, folder_id, u.uuid) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    let .Some(f) = f_opt else {
+        return resp_error(404u16, "Folder not found")
+    }
+    resp_ok_json(folder_json(f))
+}
+
+/// POST /api/folders
+pub fn handle_create_folder(mut db: DbConn, u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let v = std.json.Value.parse(body) catch {
+        std.json.Bad { .. } => return resp_error(400u16, "Invalid JSON")
+    }
+    let name = j_str(v, "name", "")
+    let fid = random_uuid() catch {
+        CryptoError { .. } => return resp_error(500u16, "RNG error")
+    }
+    let now_iso = now_rfc3339()
+    let now_ms = now_unix_ms()
+    let f = FolderRow {
+        uuid: fid,
+        user_uuid: u.uuid.clone(),
+        name: name,
+        created_at: now_iso.clone(),
+        updated_at: now_iso.clone(),
+    }
+    upsert_folder(mut db, f.clone()) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    bump_user_revision(mut db, u.uuid, now_iso, now_ms) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    resp_ok_json(folder_json(f))
+}
+
+/// PUT/POST /api/folders/<id>
+pub fn handle_update_folder(mut db: DbConn, u: User, folder_id: str, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let f_opt = find_folder(mut db, folder_id, u.uuid.clone()) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    let .Some(f) = f_opt else {
+        return resp_error(404u16, "Folder not found")
+    }
+    let v = std.json.Value.parse(body) catch {
+        std.json.Bad { .. } => return resp_error(400u16, "Invalid JSON")
+    }
+    if j_opt_str(v, "name") is .Some(name) {
+        f.name = name
+    }
+    let now_iso = now_rfc3339()
+    let now_ms = now_unix_ms()
+    f.updated_at = now_iso.clone()
+    upsert_folder(mut db, f.clone()) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    bump_user_revision(mut db, u.uuid, now_iso, now_ms) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    resp_ok_json(folder_json(f))
+}
+
+/// DELETE/POST /api/folders/<id>
+pub fn handle_delete_folder(mut db: DbConn, u: User, folder_id: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let deleted = delete_folder(mut db, folder_id, u.uuid.clone()) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    if !deleted {
+        return resp_error(404u16, "Folder not found")
+    }
+    bump_user_revision(mut db, u.uuid, now_rfc3339(), now_unix_ms()) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    resp_empty_json()
+}

@@ -1,0 +1,124 @@
+test "aes256_fips197_vector" {
+    let key: [u8; 32] = [
+        0x00u8, 0x01u8, 0x02u8, 0x03u8, 0x04u8, 0x05u8, 0x06u8, 0x07u8,
+        0x08u8, 0x09u8, 0x0au8, 0x0bu8, 0x0cu8, 0x0du8, 0x0eu8, 0x0fu8,
+        0x10u8, 0x11u8, 0x12u8, 0x13u8, 0x14u8, 0x15u8, 0x16u8, 0x17u8,
+        0x18u8, 0x19u8, 0x1au8, 0x1bu8, 0x1cu8, 0x1du8, 0x1eu8, 0x1fu8,
+    ]
+    let pt: [u8; 16] = [
+        0x00u8, 0x11u8, 0x22u8, 0x33u8, 0x44u8, 0x55u8, 0x66u8, 0x77u8,
+        0x88u8, 0x99u8, 0xaau8, 0xbbu8, 0xccu8, 0xddu8, 0xeeu8, 0xffu8,
+    ]
+    let ct = aes256_encrypt_block(key[0..32], pt[0..16])
+    assert(ct[0] == 0x8eu8)
+    assert(ct[1] == 0xa2u8)
+    assert(ct[2] == 0xb7u8)
+    assert(ct[3] == 0xcau8)
+    assert(ct[12] == 0x4bu8)
+    assert(ct[13] == 0x49u8)
+    assert(ct[14] == 0x60u8)
+    assert(ct[15] == 0x89u8)
+}
+
+test "totp_rfc6238_vector_and_replay" {
+    // Base32("12345678901234567890") = GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ
+    let secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+    let code = compute_totp(secret, 59) catch {
+        CryptoError { .. } => {
+            assert(false)
+            ""
+        }
+    }
+    assert(code == "287082")
+    let ok_step = verify_totp(secret, "287082", -1, 59)
+    assert(ok_step.is_some())
+    // Replaying same step must fail
+    let replay = verify_totp(secret, "287082", 1, 59)
+    assert(replay.is_none())
+    // Wrong code must fail
+    let bad = verify_totp(secret, "000000", -1, 59)
+    assert(bad.is_none())
+}
+
+test "jwt_hs256_roundtrip_and_tamper" {
+    let secret = "0123456789abcdef0123456789abcdef"
+    let payload = "{\"sub\":\"user-1\",\"exp\":9999999999}"
+    let tok = sign_jwt(secret, payload) catch {
+        CryptoError { .. } => {
+            assert(false)
+            ""
+        }
+    }
+    let decoded = verify_jwt_raw(secret, tok) catch {
+        CryptoError { .. } => {
+            assert(false)
+            ""
+        }
+    }
+    assert(decoded == payload)
+    let bad_ok = verify_jwt_raw("wrong-secret-0000000000000000000", tok) catch {
+        CryptoError { .. } => "err"
+    }
+    assert(bad_ok == "err")
+}
+
+test "parse_form_case_insensitive_and_decode" {
+    let m = parse_form("grant_type=password&deviceIdentifier=abc%20123&twoFactorToken=654321&username=a%40b.com")
+    assert((m.lookup("grant_type") ?? "") == "password")
+    assert((m.lookup("deviceidentifier") ?? "") == "abc 123")
+    assert((m.lookup("twofactortoken") ?? "") == "654321")
+    assert((m.lookup("username") ?? "") == "a@b.com")
+}
+
+test "cipher_json_preserves_passkey_fido2_credentials" {
+    let row = CipherRow {
+        uuid: "c-1",
+        user_uuid: "u-1",
+        folder_uuid: .None,
+        atype: 1,
+        data: "{\"name\":\"enc-name\",\"login\":{\"username\":\"enc-user\",\"fido2Credentials\":[{\"credentialId\":\"cred-123\",\"keyType\":\"public-key\",\"keyAlgorithm\":\"ECDSA\",\"keyCurve\":\"P-256\",\"rpId\":\"example.com\"}]}}",
+        favorite: false,
+        reprompt: 0,
+        deleted_at: .None,
+        archived_at: .None,
+        created_at: "2026-12-26T00:00:00.000000Z",
+        updated_at: "2026-12-26T00:00:00.000000Z",
+    }
+    let j = cipher_json(row)
+    assert(j.contains("fido2Credentials"))
+    assert(j.contains("cred-123"))
+    assert(j.contains("example.com"))
+}
+
+test "server_password_hash_and_verify" {
+    let salt_b64 = "c29tZS1yYW5kb20tc2FsdC0xMjM0NTY3ODkwMTIzNDU="
+    let client_hash = "dGVzdC1jbGllbnQtaGFzaA=="
+    let stored = hash_server_password(client_hash, salt_b64, 1000u32) catch {
+        CryptoError { .. } => {
+            assert(false)
+            ""
+        }
+    }
+    assert(verify_server_password(client_hash, salt_b64, stored, 1000u32))
+    assert(!verify_server_password("wrong", salt_b64, stored, 1000u32))
+}
+
+test "db_url_parsing_and_sqlite_paths" {
+    assert(normalize_sqlite_path("/home/u/.bloodwarden/blwd.db") == "/home/u/.bloodwarden/blwd.db")
+    assert(normalize_sqlite_path("file:/home/u/.bloodwarden/blwd.db") == "/home/u/.bloodwarden/blwd.db")
+    assert(normalize_sqlite_path("sqlite:///tmp/test.db") == "/tmp/test.db")
+    assert(is_postgres_url("postgresql://postgres:postgres@localhost:5432/test_db"))
+    assert(is_postgres_url("postgres://u:p@db.local/bw"))
+    assert(!is_postgres_url("file:/tmp/blwd.db"))
+    let cfg = parse_pg_url("postgresql://postgres:secret%21@db.example.com:5433/vault?sslmode=require") catch {
+        DbError { .. } => {
+            assert(false)
+            pg.Config { host: "", user: "", database: "" }
+        }
+    }
+    assert(cfg.host == "db.example.com")
+    assert(cfg.port == 5433u16)
+    assert(cfg.user == "postgres")
+    assert(cfg.password == "secret!")
+    assert(cfg.database == "vault")
+}

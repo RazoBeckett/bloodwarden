@@ -1,0 +1,1224 @@
+
+
+fn dispatch(
+    mut db: DbConn,
+    cfg: ServerConfig,
+    method: http.Method,
+    path: str,
+    body: str,
+    rx: [u8],
+    head: http.RequestHead,
+) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    if method == .Options {
+        return with_cors(http.Response.no_content())
+    }
+
+    // --- Public meta & discovery ---
+    if method == .Get && path == "/api/config" {
+        return handle_config(cfg)
+    }
+    if method == .Get && (path == "/api/alive" || path == "/api/now" || path == "/alive") {
+        return handle_now()
+    }
+    if method == .Get && path == "/api/version" {
+        return handle_version()
+    }
+    if method == .Get && path == "/api/devices/knowndevice" {
+        return handle_known_device(mut db, rx, head)
+    }
+
+    // --- Public identity endpoints ---
+    if method == .Post && (path == "/identity/accounts/prelogin" || path == "/identity/accounts/prelogin/password" || path == "/api/accounts/prelogin" || path == "/api/accounts/prelogin/password") {
+        return handle_prelogin(mut db, cfg, body)
+    }
+    if method == .Post && path == "/identity/connect/token" {
+        return handle_token(mut db, cfg, body)
+    }
+    if method == .Post && (path == "/api/accounts/register" || path == "/identity/accounts/register/send-verification-email" || path == "/identity/accounts/register/finish") {
+        return resp_error(403u16, "Registration is disabled. Create accounts via the bloodwarden CLI.")
+    }
+    if method == .Get && path.starts_with("/icons/") {
+        return handle_icon_redirect(path)
+    }
+    if (method == .Get || method == .Post) && (path == "/identity/sso/prevalidate" || path == "/identity/accounts/webauthn/assertion-options" || path.starts_with("/notifications/")) {
+        return resp_not_found()
+    }
+
+    // --- Authenticated endpoints ---
+    let user = authenticate(mut db, cfg.jwt_secret, rx, head) catch {
+        AuthError { status, message } => {
+            log_warn(cfg, "auth $status on $path: $message")
+            return resp_error(status, message)
+        }
+    }
+
+    // Sync & Account
+    if method == .Get && path == "/api/sync" {
+        return handle_sync(mut db, user)
+    }
+    if method == .Get && path == "/api/accounts/profile" {
+        return handle_get_profile(mut db, user)
+    }
+    if (method == .Put || method == .Post) && path == "/api/accounts/profile" {
+        return handle_update_profile(mut db, mut user, body)
+    }
+    if method == .Get && path == "/api/accounts/revision-date" {
+        return handle_revision_date(user)
+    }
+    if method == .Post && path == "/api/accounts/verify-password" {
+        return handle_verify_password(user, body)
+    }
+    if method == .Post && path == "/api/accounts/password" {
+        return handle_change_password(mut db, mut user, body)
+    }
+    if method == .Post && path == "/api/accounts/kdf" {
+        return handle_change_kdf(mut db, mut user, body)
+    }
+    if method == .Post && path == "/api/accounts/keys" {
+        return handle_set_keys(mut db, mut user, body)
+    }
+    if method == .Get && path == "/api/accounts/keys" {
+        return resp_ok_json(account_keys_json(user))
+    }
+    if method == .Post && path == "/api/accounts/security-stamp" {
+        return handle_security_stamp(mut db, mut user, body)
+    }
+    if method == .Get && path == "/api/settings/domains" {
+        return handle_get_domains(user)
+    }
+    if (method == .Post || method == .Put) && path == "/api/settings/domains" {
+        return handle_set_domains(mut db, mut user, body)
+    }
+
+    // Two-Factor Authentication (TOTP)
+    if method == .Get && path == "/api/two-factor" {
+        return handle_get_twofactor(mut db, user)
+    }
+    if method == .Post && path == "/api/two-factor/get-authenticator" {
+        return handle_get_authenticator(mut db, user, body)
+    }
+    if (method == .Post || method == .Put) && path == "/api/two-factor/authenticator" {
+        return handle_enable_authenticator(mut db, mut user, body)
+    }
+    if method == .Delete && path == "/api/two-factor/authenticator" {
+        return handle_disable_authenticator(mut db, user)
+    }
+    if method == .Post && path == "/api/two-factor/get-recover" {
+        return handle_get_recover(user, body)
+    }
+    if method == .Get && path == "/api/two-factor/get-device-verification-settings" {
+        return resp_ok_json("{\"isDeviceVerificationSectionEnabled\":false,\"unknownDeviceVerificationEnabled\":false,\"object\":\"deviceVerificationSettings\"}")
+    }
+
+    // Lightweight stubs so Bitwarden extension does not error on optional features
+    if method == .Get && (path == "/api/collections" || path == "/api/sends" || path == "/api/tasks" || path == "/api/devices" || path == "/api/organizations" || path == "/api/policies" || path == "/api/auth-requests" || path == "/api/auth-requests/pending" || path == "/api/emergency-access/trusted" || path == "/api/emergency-access/granted" || path == "/api/ciphers/organization-details") {
+        return resp_ok_json("{\"data\":[],\"object\":\"list\",\"continuationToken\":null}")
+    }
+    if method == .Get && path == "/api/accounts/key-management/key-rotation-data" {
+        return resp_empty_json()
+    }
+    if method == .Post && path == "/api/events/collect" {
+        return resp_empty_json()
+    }
+    if (method == .Put || method == .Post) && path.starts_with("/api/devices/") {
+        return resp_empty_json()
+    }
+    if method == .Get && path.starts_with("/api/devices/identifier/") {
+        return resp_not_found()
+    }
+    if method == .Put && path == "/api/accounts/avatar" {
+        return resp_empty_json()
+    }
+    if method == .Get && path == "/api/hibp/breach" {
+        return resp_json(404u16, "[]")
+    }
+
+    // Ciphers
+    if method == .Get && path == "/api/ciphers" {
+        return handle_list_ciphers(mut db, user)
+    }
+    if method == .Delete && path == "/api/ciphers" {
+        return handle_bulk_delete_ciphers(mut db, user, body, true)
+    }
+    if (method == .Post || method == .Put) && path == "/api/ciphers/delete" {
+        return handle_bulk_delete_ciphers(mut db, user, body, false)
+    }
+    if method == .Delete && path == "/api/ciphers/delete" {
+        return handle_bulk_delete_ciphers(mut db, user, body, true)
+    }
+    if method == .Put && path == "/api/ciphers/restore" {
+        return handle_bulk_restore_ciphers(mut db, user, body)
+    }
+    if method == .Put && path == "/api/ciphers/archive" {
+        return handle_bulk_archive_ciphers(mut db, user, body, true)
+    }
+    if method == .Put && path == "/api/ciphers/unarchive" {
+        return handle_bulk_archive_ciphers(mut db, user, body, false)
+    }
+    if method == .Post && (path == "/api/ciphers" || path == "/api/ciphers/create") {
+        return handle_create_cipher(mut db, user, body)
+    }
+    if method == .Post && path == "/api/ciphers/import" {
+        return handle_import_ciphers(mut db, user, body)
+    }
+    if method == .Post && path == "/api/ciphers/purge" {
+        return handle_purge_ciphers(mut db, user, body)
+    }
+    if (method == .Post || method == .Put) && path == "/api/ciphers/move" {
+        return handle_move_ciphers(mut db, user, body)
+    }
+    if path.starts_with("/api/ciphers/") {
+        let rest = path[13..path.len()].clone()
+        let parts = rest.split("/")
+        let cid = parts[0]
+        if parts.len() == 1 {
+            if method == .Get {
+                return handle_get_cipher(mut db, user, cid)
+            }
+            if method == .Put || method == .Post {
+                return handle_update_cipher(mut db, user, cid, body)
+            }
+            if method == .Delete {
+                return handle_delete_cipher(mut db, user, cid)
+            }
+        } else if parts.len() == 2 {
+            let sub = parts[1]
+            if method == .Get && sub == "details" {
+                return handle_get_cipher(mut db, user, cid)
+            }
+            if (method == .Put || method == .Post) && sub == "partial" {
+                return handle_update_cipher(mut db, user, cid, body)
+            }
+            if (method == .Put || method == .Post) && sub == "delete" {
+                return handle_soft_delete_cipher(mut db, user, cid)
+            }
+            if method == .Delete && sub == "delete" {
+                return handle_delete_cipher(mut db, user, cid)
+            }
+            if method == .Put && sub == "restore" {
+                return handle_restore_cipher(mut db, user, cid)
+            }
+            if method == .Put && sub == "archive" {
+                return handle_set_archive_cipher(mut db, user, cid, true)
+            }
+            if method == .Put && sub == "unarchive" {
+                return handle_set_archive_cipher(mut db, user, cid, false)
+            }
+        }
+    }
+
+    // Folders
+    if method == .Get && path == "/api/folders" {
+        return handle_list_folders(mut db, user)
+    }
+    if method == .Post && path == "/api/folders" {
+        return handle_create_folder(mut db, user, body)
+    }
+    if path.starts_with("/api/folders/") {
+        let rest = path[13..path.len()].clone()
+        let parts = rest.split("/")
+        let fid = parts[0]
+        if parts.len() == 1 {
+            if method == .Get {
+                return handle_get_folder(mut db, user, fid)
+            }
+            if method == .Put || method == .Post {
+                return handle_update_folder(mut db, user, fid, body)
+            }
+            if method == .Delete {
+                return handle_delete_folder(mut db, user, fid)
+            }
+        } else if parts.len() == 2 && parts[1] == "delete" && (method == .Post || method == .Delete) {
+            return handle_delete_folder(mut db, user, fid)
+        }
+    }
+
+    resp_not_found()
+}
+
+layer BloodwardenService(cfg: ServerConfig): http.ConnHandler needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    fn check_head(head: http.RequestHead, rx: [u8], date: [u8], mut tx: std.bytes.Bytes) -> bool {
+        let _ = head
+        let _ = rx
+        let _ = date
+        let _ = tx
+        true
+    }
+
+    fn handle(req: http.WireRequest, rx: [u8], date: [u8], close: bool, mut tx: std.bytes.Bytes) {
+        let t_off = req.head.target.off.to_u64()
+        let p_len = req.head.path_len.to_u64()
+        let path_slice = rx[t_off..(t_off + p_len)]
+        let path = std.text.from_utf8_slice(path_slice) ?? ""
+        let b_off = req.body.off.to_u64()
+        let b_len = req.body.len.to_u64()
+        let body_slice = rx[b_off..(b_off + b_len)]
+        let body = std.text.from_utf8_slice(body_slice) ?? ""
+
+        let conn_opt = open_db(cfg.db_path) catch {
+            DbError { .. } => {
+                let err_resp = with_cors(resp_error(500u16, "Database error"))
+                let mode = if req.head.method == .Head { http.BodyMode.HeadOnly } else { http.BodyMode.Full }
+                http.write_response(mut tx, move err_resp, date, close, mode)
+                return
+            }
+        }
+        defer close_db(move conn_opt)
+
+        let resp = with_cors(dispatch(mut conn_opt, cfg, req.head.method, path, body, rx, req.head))
+        log_request(cfg, req.head.method, path, resp.status, resp.body.len())
+        let mode = if req.head.method == .Head {
+            http.BodyMode.HeadOnly
+        } else {
+            http.BodyMode.Full
+        }
+        http.write_response(mut tx, move resp, date, close, mode)
+    }
+}
+
+fn is_valid_icon_host(host: str) -> bool {
+    if host.is_empty() || host.len() > 253 {
+        return false
+    }
+    for i in 0..host.len() {
+        let b = host.byte(i)
+        let ok = (b >= 'a' && b <= 'z')
+            || (b >= 'A' && b <= 'Z')
+            || (b >= '0' && b <= '9')
+            || b == '.'
+            || b == '-'
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+fn handle_icon_redirect(path: str) -> http.Response {
+    // Expect /icons/<host>/icon.png
+    let rest = path[7..path.len()].clone()
+    let parts = rest.split("/")
+    if parts.len() != 2 || parts[1] != "icon.png" {
+        return resp_not_found()
+    }
+    let host = parts[0]
+    if !is_valid_icon_host(host) {
+        return resp_not_found()
+    }
+    http.Response.empty(302u16)
+        .with_header("Location", "https://icons.bitwarden.net/$host/icon.png")
+        .with_header("Cache-Control", "public, max-age=86400")
+}
+
+fn method_name(m: http.Method) -> str {
+    match m {
+        .Get => "GET"
+        .Post => "POST"
+        .Put => "PUT"
+        .Delete => "DELETE"
+        .Patch => "PATCH"
+        .Head => "HEAD"
+        .Options => "OPTIONS"
+        _ => "OTHER"
+    }
+}
+
+fn log_request(cfg: ServerConfig, method: http.Method, path: str, status: u16, body_len: u64) needs { std.sys.Stdio } {
+    let m = method_name(method)
+    if status >= 500u16 {
+        log_err(cfg, "$m $path -> $status ($body_len B)")
+    } else if status >= 400u16 {
+        log_warn(cfg, "$m $path -> $status ($body_len B)")
+    } else {
+        log_dbg(cfg, "$m $path -> $status ($body_len B)")
+    }
+}
+
+fn flag_val(args: Vec<str>, name: str) -> Option<str> {
+    let eq_prefix = "${name}="
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == name && i + 1 < args.len() {
+            return .Some(args[i + 1].clone())
+        }
+        if a.starts_with(eq_prefix) {
+            return .Some(a[eq_prefix.len()..a.len()].clone())
+        }
+        i += 1
+    }
+    .None
+}
+
+fn cmd_usage() -> str {
+    "blwd (bloodwarden) - lightweight Bitwarden-compatible backend in Blood\n\nUsage:\n  blwd serve [--host 127.0.0.1] [--port 8080] [--db PATH|file:PATH|postgres://URL] [--domain https://localhost:8080] [--cert-dir DIR] [--cert CERT.pem --key KEY.pem] [--http] [--log-lvl=DBG|WARN|ERR]\n  blwd trust [--cert-dir DIR]\n  blwd untrust\n  blwd user create --email EMAIL --password PASSWORD [--name NAME] [--db PATH|postgres://URL]\n  blwd user delete --email EMAIL [--db PATH|postgres://URL]\n  blwd user list [--db PATH|postgres://URL]\n  blwd user passwd --email EMAIL --password NEW_PASSWORD [--db PATH|postgres://URL]\n\nDefaults:\n  --db       $$XDG_DATA_HOME/bloodwarden/blwd.db (else ~/.local/share/bloodwarden/blwd.db)\n  --cert-dir $$XDG_DATA_HOME/bloodwarden/certs   (else ~/.local/share/bloodwarden/certs)\n"
+}
+
+fn cmd_user_create(args: Vec<str>) -> u8 needs { std.sys.Host } {
+    let db_path = flag_val(args, "--db") ?? default_db_path()
+    let .Some(email_raw) = flag_val(args, "--email") else {
+        std.sys.Stdio.eprintln("error: --email is required")
+        return 1u8
+    }
+    let .Some(password) = flag_val(args, "--password") else {
+        std.sys.Stdio.eprintln("error: --password is required")
+        return 1u8
+    }
+    let email = ascii_lower(email_raw.trim())
+    let name = flag_val(args, "--name") ?? email.clone()
+    let cfg = default_config()
+
+    let conn = open_db(db_path) catch {
+        DbError { message } => {
+            std.sys.Stdio.eprintln("db error: $message")
+            return 1u8
+        }
+    }
+    defer close_db(move conn)
+    let exists = find_user_by_email(mut conn, email.clone()) catch {
+        DbError { message } => {
+            std.sys.Stdio.eprintln("db error: $message")
+            return 1u8
+        }
+    }
+    if exists.is_some() {
+        std.sys.Stdio.eprintln("error: user $email already exists")
+        return 1u8
+    }
+
+    let mk = derive_master_key_pbkdf2(email, password, cfg.default_kdf_iters) catch {
+        CryptoError { message } => {
+            std.sys.Stdio.eprintln("crypto error: $message")
+            return 1u8
+        }
+    }
+    let client_hash = derive_client_password_hash(mk.view_of(), password) catch {
+        CryptoError { message } => {
+            std.sys.Stdio.eprintln("crypto error: $message")
+            return 1u8
+        }
+    }
+    let salt_raw = random_bytes(32) catch {
+        CryptoError { message } => {
+            std.sys.Stdio.eprintln("crypto error: $message")
+            return 1u8
+        }
+    }
+    let salt_b64 = std.enc.base64_str(salt_raw.view_of(), .Standard)
+    let stored_hash = hash_server_password(client_hash, salt_b64, cfg.pbkdf2_server_iters) catch {
+        CryptoError { message } => {
+            std.sys.Stdio.eprintln("crypto error: $message")
+            return 1u8
+        }
+    }
+    let (akey, user_key) = generate_user_key_pair(mk.view_of()) catch {
+        CryptoError { message } => {
+            std.sys.Stdio.eprintln("crypto error: $message")
+            return 1u8
+        }
+    }
+    let (pub_key, priv_key) = generate_wrapped_rsa_keypair(user_key.view_of()) catch {
+        CryptoError { message } => {
+            std.sys.Stdio.eprintln("crypto error: $message")
+            return 1u8
+        }
+    }
+    let uuid = random_uuid() catch {
+        CryptoError { message } => {
+            std.sys.Stdio.eprintln("crypto error: $message")
+            return 1u8
+        }
+    }
+    let sstamp = random_uuid() catch {
+        CryptoError { message } => {
+            std.sys.Stdio.eprintln("crypto error: $message")
+            return 1u8
+        }
+    }
+    let now_iso = now_rfc3339()
+    let now_ms = now_unix_ms()
+
+    insert_user(mut conn, User {
+        uuid: uuid.clone(),
+        email: email.clone(),
+        name: name,
+        password_hash: stored_hash,
+        password_salt: salt_b64,
+        password_iter: cfg.pbkdf2_server_iters.to_i64(),
+        kdf_type: 0,
+        kdf_iter: cfg.default_kdf_iters.to_i64(),
+        kdf_memory: .None,
+        kdf_parallelism: .None,
+        akey: akey,
+        private_key: .Some(priv_key),
+        public_key: .Some(pub_key),
+        security_stamp: sstamp,
+        totp_recover: .None,
+        equivalent_domains: "[]",
+        excluded_globals: "[]",
+        created_at: now_iso.clone(),
+        updated_at: now_iso,
+        revision_ms: now_ms,
+    }) catch {
+        DbError { message } => {
+            std.sys.Stdio.eprintln("db error: $message")
+            return 1u8
+        }
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("created user $email ($uuid)\n").view_of()) catch {
+        std.sys.IoError { .. } => ()
+    }
+    0u8
+}
+
+fn cmd_user_delete(args: Vec<str>) -> u8 needs { std.sys.Host } {
+    let db_path = flag_val(args, "--db") ?? default_db_path()
+    let .Some(email) = flag_val(args, "--email") else {
+        std.sys.Stdio.eprintln("error: --email is required")
+        return 1u8
+    }
+    let conn = open_db(db_path) catch {
+        DbError { message } => {
+            std.sys.Stdio.eprintln("db error: $message")
+            return 1u8
+        }
+    }
+    defer close_db(move conn)
+    let deleted = delete_user_by_email(mut conn, email.clone()) catch {
+        DbError { message } => {
+            std.sys.Stdio.eprintln("db error: $message")
+            return 1u8
+        }
+    }
+    if !deleted {
+        std.sys.Stdio.eprintln("error: user $email not found")
+        return 1u8
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("deleted user $email\n").view_of()) catch {
+        std.sys.IoError { .. } => ()
+    }
+    0u8
+}
+
+fn cmd_user_list(args: Vec<str>) -> u8 needs { std.sys.Host } {
+    let db_path = flag_val(args, "--db") ?? default_db_path()
+    let conn = open_db(db_path) catch {
+        DbError { message } => {
+            std.sys.Stdio.eprintln("db error: $message")
+            return 1u8
+        }
+    }
+    defer close_db(move conn)
+    let users = list_users(mut conn) catch {
+        DbError { message } => {
+            std.sys.Stdio.eprintln("db error: $message")
+            return 1u8
+        }
+    }
+    if users.len() == 0 {
+        std.sys.Stdio.write_out(std.bytes.of_str("no users\n").view_of()) catch {
+            std.sys.IoError { .. } => ()
+        }
+        return 0u8
+    }
+    for i in 0..users.len() {
+        let u = users[i]
+        let line = "${u.email}\t${u.uuid}\t${u.name}\n"
+        std.sys.Stdio.write_out(std.bytes.of_str(line).view_of()) catch {
+            std.sys.IoError { .. } => ()
+        }
+    }
+    0u8
+}
+
+fn cmd_user_passwd(args: Vec<str>) -> u8 needs { std.sys.Host } {
+    let db_path = flag_val(args, "--db") ?? default_db_path()
+    let .Some(email_raw) = flag_val(args, "--email") else {
+        std.sys.Stdio.eprintln("error: --email is required")
+        return 1u8
+    }
+    let .Some(password) = flag_val(args, "--password") else {
+        std.sys.Stdio.eprintln("error: --password is required")
+        return 1u8
+    }
+    let email = ascii_lower(email_raw.trim())
+    let cfg = default_config()
+    let conn = open_db(db_path) catch {
+        DbError { message } => {
+            std.sys.Stdio.eprintln("db error: $message")
+            return 1u8
+        }
+    }
+    defer close_db(move conn)
+    let u_opt = find_user_by_email(mut conn, email.clone()) catch {
+        DbError { message } => {
+            std.sys.Stdio.eprintln("db error: $message")
+            return 1u8
+        }
+    }
+    let .Some(u) = u_opt else {
+        std.sys.Stdio.eprintln("error: user $email not found")
+        return 1u8
+    }
+    let mk = derive_master_key_pbkdf2(email, password, u.kdf_iter.to_u32()) catch {
+        CryptoError { message } => {
+            std.sys.Stdio.eprintln("crypto error: $message")
+            return 1u8
+        }
+    }
+    let client_hash = derive_client_password_hash(mk.view_of(), password) catch {
+        CryptoError { message } => {
+            std.sys.Stdio.eprintln("crypto error: $message")
+            return 1u8
+        }
+    }
+    let salt_raw = random_bytes(32) catch {
+        CryptoError { message } => {
+            std.sys.Stdio.eprintln("crypto error: $message")
+            return 1u8
+        }
+    }
+    let salt_b64 = std.enc.base64_str(salt_raw.view_of(), .Standard)
+    let stored_hash = hash_server_password(client_hash, salt_b64, cfg.pbkdf2_server_iters) catch {
+        CryptoError { message } => {
+            std.sys.Stdio.eprintln("crypto error: $message")
+            return 1u8
+        }
+    }
+    let sstamp = random_uuid() catch {
+        CryptoError { message } => {
+            std.sys.Stdio.eprintln("crypto error: $message")
+            return 1u8
+        }
+    }
+    u.password_salt = salt_b64
+    u.password_hash = stored_hash
+    u.password_iter = cfg.pbkdf2_server_iters.to_i64()
+    u.security_stamp = sstamp
+    u.updated_at = now_rfc3339()
+    u.revision_ms = now_unix_ms()
+    update_user(mut conn, u.clone()) catch {
+        DbError { message } => {
+            std.sys.Stdio.eprintln("db error: $message")
+            return 1u8
+        }
+    }
+    delete_devices_for_user(mut conn, u.uuid) catch {
+        DbError { message } => {
+            std.sys.Stdio.eprintln("db error: $message")
+            return 1u8
+        }
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("updated password for $email (sessions revoked)\n").view_of()) catch {
+        std.sys.IoError { .. } => ()
+    }
+    0u8
+}
+
+fn find_header_end(buf: [u8]) -> Option<u64> {
+    if buf.len < 4 {
+        return .None
+    }
+    let i: u64 = 0
+    while i + 3 < buf.len {
+        if buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n' {
+            return .Some(i + 4)
+        }
+        i += 1
+    }
+    .None
+}
+
+fn random_seed32() -> [u8; 32] needs { std.sys.Random } fails { CryptoError } {
+    let raw = random_bytes(32)?
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32 {
+        out[i] = raw[i]
+    }
+    out
+}
+
+fn random_serial16() -> [u8; 16] needs { std.sys.Random } fails { CryptoError } {
+    let raw = random_bytes(16)?
+    let out: [u8; 16] = [0u8; 16]
+    for i in 0..16 {
+        out[i] = raw[i]
+    }
+    // Keep top bit clear (positive ASN.1 INTEGER) and ensure non-zero
+    out[0] = out[0] & 0x7fu8
+    if out[0] == 0u8 {
+        out[0] = 0x01u8
+    }
+    out
+}
+
+fn random_p256_key() -> [u8; 32] needs { std.sys.Random } fails { CryptoError } {
+    let tries: u64 = 0
+    while tries < 16 {
+        let k = random_seed32()?
+        if tls.p256_scalar_valid(k) {
+            return k
+        }
+        tries += 1
+    }
+    fail CryptoError { message: "failed to generate valid P-256 key" }
+}
+
+/// Generate a local EC P-256 CA (`ca.pem`) and a signed `localhost` leaf cert (`cert.pem`, `key.pem`)
+/// in pure Blood using `pkg/tls` — no C, FFI, or external tools required.
+fn ensure_local_certs(cert_dir: str, cert_path: str, key_path: str, ca_path: str) -> bool needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    let has_cert = std.sys.Fs.exists(cert_path) ?? false
+    let has_key = std.sys.Fs.exists(key_path) ?? false
+    if has_cert && has_key {
+        return false
+    }
+    std.sys.Fs.make_dir_all(cert_dir) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("error: failed to create cert directory '$cert_dir'")
+            return false
+        }
+    }
+    let ca_key = random_p256_key() catch {
+        CryptoError { message } => {
+            std.sys.Stdio.eprintln("error: $message")
+            return false
+        }
+    }
+    let leaf_key = random_p256_key() catch {
+        CryptoError { message } => {
+            std.sys.Stdio.eprintln("error: $message")
+            return false
+        }
+    }
+    let ca_serial = random_serial16() catch {
+        CryptoError { message } => {
+            std.sys.Stdio.eprintln("error: $message")
+            return false
+        }
+    }
+    let leaf_serial = random_serial16() catch {
+        CryptoError { message } => {
+            std.sys.Stdio.eprintln("error: $message")
+            return false
+        }
+    }
+    let now_ns = std.time.wall_ns()
+    // Start 1 hour in the past to tolerate small clock skew; valid for 365 days
+    let day_ns: i64 = 86_400_000_000_000
+    let validity = tls.CertValidity {
+        not_before: std.time.Timestamp { ns: now_ns - 3_600_000_000_000 },
+        not_after: std.time.Timestamp { ns: now_ns + day_ns * 365 },
+    }
+    let ca_auth = tls.CertAuthority {
+        common_name: "bloodwarden Local CA",
+        key: ca_key,
+        serial: ca_serial,
+        validity: validity,
+    }
+    let ca_der = tls.cert_ca_p256(move ca_auth) catch {
+        _ => {
+            std.sys.Stdio.eprintln("error: failed to generate local CA certificate")
+            return false
+        }
+    }
+    let leaf_der = tls.cert_leaf_p256("localhost", validity, ca_der.view_of(), ca_key, leaf_key, leaf_serial) catch {
+        _ => {
+            std.sys.Stdio.eprintln("error: failed to generate localhost TLS certificate")
+            return false
+        }
+    }
+    let ca_pem = tls.cert_pem(ca_der.view_of())
+    let cert_pem = tls.cert_pem(leaf_der.view_of())
+    let key_pem = tls.p256_pkcs8_pem(leaf_key) catch {
+        _ => {
+            std.sys.Stdio.eprintln("error: failed to encode TLS private key")
+            return false
+        }
+    }
+    std.sys.Fs.write(ca_path, ca_pem) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("error: failed to write '$ca_path'")
+            return false
+        }
+    }
+    std.sys.Fs.write(cert_path, cert_pem) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("error: failed to write '$cert_path'")
+            return false
+        }
+    }
+    std.sys.Fs.write(key_path, key_pem) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("error: failed to write '$key_path'")
+            return false
+        }
+    }
+    true
+}
+
+fn nss_profiles() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let out = Vec.new()
+    let .Some(home) = std.sys.Env.var("HOME") else {
+        return out
+    }
+    let candidates = [
+        std.path.join(home, ".pki/nssdb"),
+        std.path.join(home, "snap/chromium/current/.pki/nssdb"),
+    ]
+    for i in 0..candidates.len() {
+        let dir = candidates[i]
+        let has_cert9 = std.sys.Fs.exists(std.path.join(dir, "cert9.db")) ?? false
+        let has_cert8 = std.sys.Fs.exists(std.path.join(dir, "cert8.db")) ?? false
+        if has_cert9 {
+            out.push("sql:$dir")
+        } else if has_cert8 {
+            out.push("dbm:$dir")
+        }
+    }
+    out
+}
+
+fn run_ok(cmd: std.sys.Command) -> bool needs { std.sys.Process } {
+    try {
+        let _ = std.sys.Process.run(cmd)?
+        true
+    } catch {
+        _ => false
+    }
+}
+
+/// Mirror mkcert's Linux NSS trust flow: install `ca_path` into Chrome/Chromium's NSS DB
+/// via `certutil -A -d <profile> -t "C,," -n "bloodwarden Local CA" -i <ca_path>` (no sudo needed).
+fn trust_ca_in_nss(ca_path: str) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let profiles = nss_profiles()
+    let installed: u64 = 0
+    for i in 0..profiles.len() {
+        let profile = profiles[i]
+        let check = std.sys.command("certutil")
+        std.sys.arg(mut check, "-V")
+        std.sys.arg(mut check, "-d")
+        std.sys.arg(mut check, profile)
+        std.sys.arg(mut check, "-u")
+        std.sys.arg(mut check, "L")
+        std.sys.arg(mut check, "-n")
+        std.sys.arg(mut check, "bloodwarden Local CA")
+        if run_ok(check) {
+            installed += 1
+            continue
+        }
+        let add = std.sys.command("certutil")
+        std.sys.arg(mut add, "-A")
+        std.sys.arg(mut add, "-d")
+        std.sys.arg(mut add, profile)
+        std.sys.arg(mut add, "-t")
+        std.sys.arg(mut add, "C,,")
+        std.sys.arg(mut add, "-n")
+        std.sys.arg(mut add, "bloodwarden Local CA")
+        std.sys.arg(mut add, "-i")
+        std.sys.arg(mut add, ca_path)
+        if run_ok(add) {
+            installed += 1
+        }
+    }
+    installed
+}
+
+fn untrust_ca_in_nss() -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let profiles = nss_profiles()
+    let removed: u64 = 0
+    for i in 0..profiles.len() {
+        let profile = profiles[i]
+        let del = std.sys.command("certutil")
+        std.sys.arg(mut del, "-D")
+        std.sys.arg(mut del, "-d")
+        std.sys.arg(mut del, profile)
+        std.sys.arg(mut del, "-n")
+        std.sys.arg(mut del, "bloodwarden Local CA")
+        if run_ok(del) {
+            removed += 1
+        }
+    }
+    removed
+}
+
+fn cmd_trust(args: Vec<str>) -> u8 needs { std.sys.Host } {
+    let cert_dir = flag_val(args, "--cert-dir") ?? default_cert_dir()
+    let ca_path = std.path.join(cert_dir, "ca.pem")
+    let cert_path = std.path.join(cert_dir, "cert.pem")
+    let key_path = std.path.join(cert_dir, "key.pem")
+    let _ = ensure_local_certs(cert_dir, cert_path, key_path, ca_path)
+    let has_ca = std.sys.Fs.exists(ca_path) ?? false
+    if !has_ca {
+        std.sys.Stdio.eprintln("error: CA certificate '$ca_path' not found")
+        return 1u8
+    }
+    let n = trust_ca_in_nss(ca_path)
+    if n > 0 {
+        std.sys.Stdio.write_out(std.bytes.of_str("trusted $ca_path in $n Chrome/NSS database(s) (restart Chrome if already open)\n").view_of()) catch {
+            std.sys.IoError { .. } => ()
+        }
+        return 0u8
+    }
+    std.sys.Stdio.eprintln("could not install CA via certutil (ensure nss/certutil is installed and Chrome has been run once, or run: sudo trust anchor --store $ca_path)")
+    1u8
+}
+
+fn cmd_untrust() -> u8 needs { std.sys.Host } {
+    let n = untrust_ca_in_nss()
+    std.sys.Stdio.write_out(std.bytes.of_str("removed 'bloodwarden Local CA' from $n Chrome/NSS database(s)\n").view_of()) catch {
+        std.sys.IoError { .. } => ()
+    }
+    0u8
+}
+
+fn has_flag(args: Vec<str>, name: str) -> bool {
+    for i in 0..args.len() {
+        if args[i] == name {
+            return true
+        }
+    }
+    false
+}
+
+fn drive_tls_handshake(move hs: tls.io.Handshake) -> Option<tls.io.Stream> needs { std.sys.Net, std.sys.Clock } {
+    let now_ms = std.sys.Clock.now() / 1_000_000
+    let res = hs.drive(now_ms) catch {
+        _ => return .None
+    }
+    match move res {
+        .Waiting { hs: next_hs } => drive_tls_handshake(move next_hs)
+        .Open { stream: s } => .Some(s)
+    }
+}
+
+fn handle_tls_conn(
+    move fd: std.os.Fd,
+    tls_srv: tls.TlsServer,
+    cfg: ServerConfig,
+    mut dates: http.DateCache,
+) needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+    let seed = random_seed32() catch {
+        CryptoError { .. } => {
+            std.sys.Net.close(move fd) catch { std.sys.IoError { .. } => () }
+            return
+        }
+    }
+    let start_ms = std.sys.Clock.now() / 1_000_000
+    let hs = tls.io.Handshake.server(tls_srv, move fd, seed, start_ms, 10_000u64)
+    let stream_opt = drive_tls_handshake(move hs)
+    let .Some(cur) = move stream_opt else {
+        return
+    }
+
+    // Read HTTP/1.1 headers + full Content-Length body over TLS
+    let rx = std.bytes.Bytes.with_capacity(4096)
+    let head_end: Option<u64> = .None
+    let need_total: u64 = 0
+    let parsed_head: Option<http.RequestHead> = .None
+    let done_reading = false
+    while !done_reading {
+        let (next_s, flow) = cur.read(mut rx)
+        cur = next_s
+        match flow {
+            .Moved { n } => {
+                let _ = n
+                if head_end.is_none() {
+                    let found = find_header_end(rx.view_of())
+                    if found is .Some(he) {
+                        head_end = .Some(he)
+                        let ph = http.parse_head(rx.view_of(), he) catch {
+                            _ => {
+                                cur.close()
+                                return
+                            }
+                        }
+                        need_total = he + ph.content_length
+                        parsed_head = .Some(ph)
+                        if rx.len() >= need_total {
+                            done_reading = true
+                        }
+                    }
+                } else if rx.len() >= need_total {
+                    done_reading = true
+                }
+            }
+            .Blocked => {
+                std.time.sleep(std.time.millis(1))
+            }
+            .Ended => {
+                done_reading = true
+            }
+            .Failed { .. } => {
+                cur.close()
+                return
+            }
+        }
+        if rx.len() > 2_097_152 {
+            cur.close()
+            return
+        }
+    }
+
+    let (.Some(he), .Some(head)) = (head_end, parsed_head) else {
+        cur.close()
+        return
+    }
+
+    let t_off = head.target.off.to_u64()
+    let p_len = head.path_len.to_u64()
+    let path_slice = rx.view_of()[t_off..(t_off + p_len)]
+    let path = std.text.from_utf8_slice(path_slice) ?? ""
+    let b_end = if need_total <= rx.len() { need_total } else { rx.len() }
+    let body_slice = rx.view_of()[he..b_end]
+    let body = std.text.from_utf8_slice(body_slice) ?? ""
+
+    let tx = std.bytes.Bytes.with_capacity(4096)
+    let now = dates.now()
+    let mode = if head.method == .Head {
+        http.BodyMode.HeadOnly
+    } else {
+        http.BodyMode.Full
+    }
+
+    let conn_opt = open_db(cfg.db_path) catch {
+        DbError { .. } => {
+            let err_resp = with_cors(resp_error(500u16, "Database error"))
+            http.write_response(mut tx, move err_resp, now.date[0..37], true, mode)
+            let (s2, _) = cur.write(tx.view_of())
+            let _ = s2.flush()
+            s2.close()
+            return
+        }
+    }
+    let resp = with_cors(dispatch(mut conn_opt, cfg, head.method, path, body, rx.view_of(), head))
+    log_request(cfg, head.method, path, resp.status, resp.body.len())
+    close_db(move conn_opt)
+    http.write_response(mut tx, move resp, now.date[0..37], true, mode)
+
+    let sent: u64 = 0
+    let total = tx.len()
+    while sent < total {
+        let (next_s, flow) = cur.write(tx.view_of()[sent..total])
+        cur = next_s
+        match flow {
+            .Moved { n } => { sent += n }
+            .Blocked => { std.time.sleep(std.time.millis(1)) }
+            .Ended => break
+            .Failed { .. } => break
+        }
+    }
+    let _ = cur.flush()
+    let _ = cur.shutdown_write().close()
+}
+
+fn cmd_serve(args: Vec<str>) -> u8 needs { std.sys.Host } {
+    let host = flag_val(args, "--host") ?? "127.0.0.1"
+    let port_str = flag_val(args, "--port") ?? "8080"
+    let port = (std.num.parse_u64(port_str) ?? 8080).to_u16()
+    let db_path = flag_val(args, "--db") ?? default_db_path()
+    let force_http = has_flag(args, "--http")
+    let cert_dir = flag_val(args, "--cert-dir") ?? default_cert_dir()
+    let cert_flag = flag_val(args, "--cert")
+    let key_flag = flag_val(args, "--key")
+    let use_tls = !force_http
+    let scheme = if use_tls { "https" } else { "http" }
+    let domain = flag_val(args, "--domain") ?? "$scheme://localhost:$port"
+
+    let addr = ipv4_to_u32(host) catch {
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("error: invalid IPv4 host '$host'")
+            return 1u8
+        }
+    }
+
+    let conn = open_db(db_path) catch {
+        DbError { message } => {
+            std.sys.Stdio.eprintln("db error: $message")
+            return 1u8
+        }
+    }
+    defer close_db(move conn)
+    let jwt_secret = get_or_create_jwt_secret(mut conn) catch {
+        DbError { message } => {
+            std.sys.Stdio.eprintln("db error: $message")
+            return 1u8
+        }
+    }
+
+    let log_lvl_str = flag_val(args, "--log-lvl") ?? "WARN"
+    let log_lvl = parse_log_lvl(log_lvl_str)
+
+    let cfg = ServerConfig {
+        host: host.clone(),
+        port: port,
+        db_path: db_path.clone(),
+        domain: domain.clone(),
+        jwt_secret: jwt_secret,
+        log_lvl: log_lvl,
+    }
+
+    let listener = http.listen_on(addr, port) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("error: failed to bind $host:$port")
+            return 1u8
+        }
+    }
+
+    if use_tls {
+        let cert_path = cert_flag ?? std.path.join(cert_dir, "cert.pem")
+        let key_path = key_flag ?? std.path.join(cert_dir, "key.pem")
+        let ca_path = std.path.join(cert_dir, "ca.pem")
+        if cert_flag.is_none() || key_flag.is_none() {
+            let generated = ensure_local_certs(cert_dir, cert_path, key_path, ca_path)
+            if generated {
+                let n = trust_ca_in_nss(ca_path)
+                if n > 0 {
+                    std.sys.Stdio.write_out(std.bytes.of_str("generated local TLS certs in $cert_dir/ and trusted $ca_path in $n Chrome/NSS database(s) (restart Chrome if already open)\n").view_of()) catch {
+                        std.sys.IoError { .. } => ()
+                    }
+                } else {
+                    std.sys.Stdio.write_out(std.bytes.of_str("generated local TLS certs in $cert_dir/ (trust $ca_path once in Chrome or run: ./blwd trust --cert-dir $cert_dir)\n").view_of()) catch {
+                        std.sys.IoError { .. } => ()
+                    }
+                }
+            }
+        }
+        let cert_pem = std.sys.Fs.read(cert_path) catch {
+            std.sys.IoError { .. } => {
+                let _ = std.os.into_raw(move listener)
+                std.sys.Stdio.eprintln("error: failed to read cert '$cert_path'")
+                return 1u8
+            }
+        }
+        let key_pem = std.sys.Fs.read(key_path) catch {
+            std.sys.IoError { .. } => {
+                let _ = std.os.into_raw(move listener)
+                std.sys.Stdio.eprintln("error: failed to read key '$key_path'")
+                return 1u8
+            }
+        }
+        let ident = tls.ServerIdentity.from_pem(cert_pem.view_of(), key_pem.view_of(), ["localhost"]) catch {
+            e => {
+                let _ = std.os.into_raw(move listener)
+                let msg = match e {
+                    .EmptyChain => "empty chain"
+                    .ChainTooLarge => "chain too large"
+                    .BadPem => "bad pem"
+                    .EncryptedKey => "encrypted key"
+                    .UnsupportedKey => "unsupported key"
+                    .KeyMismatch => "key mismatch"
+                    .BadChain { .. } => "bad chain"
+                    .BadFallback => "bad fallback"
+                    .BadName => "bad name"
+                }
+                std.sys.Stdio.eprintln("error: invalid TLS certificate or private key: $msg")
+                return 1u8
+            }
+        }
+        let tls_cfg = tls.ServerConfig {
+            identities: [ident],
+            fallback: .Some(0),
+            alpn: ["http/1.1"],
+        }
+        let tls_srv = tls.TlsServer.from_config(move tls_cfg) catch {
+            _ => {
+                let _ = std.os.into_raw(move listener)
+                std.sys.Stdio.eprintln("error: failed to initialize TLS server")
+                return 1u8
+            }
+        }
+        std.sys.Stdio.write_out(std.bytes.of_str("bloodwarden listening on https://$host:$port (domain: $domain, db: $db_path, TLS 1.3)\n").view_of()) catch {
+            std.sys.IoError { .. } => ()
+        }
+        let dates = http.DateCache.new()
+        let running = true
+        while running {
+            let client_fd = std.sys.Net.accept(listener) catch {
+                std.sys.IoError { .. } => continue
+            }
+            handle_tls_conn(move client_fd, tls_srv, cfg, mut dates)
+        }
+        tls_srv.close()
+        let _ = std.os.into_raw(move listener)
+        return 0u8
+    }
+
+    std.sys.Net.set_nonblocking(listener, true) catch {
+        std.sys.IoError { .. } => {
+            let _ = std.os.into_raw(move listener)
+            std.sys.Stdio.eprintln("error: failed to set nonblocking")
+            return 1u8
+        }
+    }
+    let listen_fd = std.os.into_raw(move listener)
+    let transport = http.SocketTransport { listener: listen_fd }
+    let reactor = http.Reactor.open(http.Config {}, listen_fd, 256) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("error: failed to open reactor")
+            return 1u8
+        }
+    }
+
+    std.sys.Stdio.write_out(std.bytes.of_str("bloodwarden listening on http://$host:$port (domain: $domain, db: $db_path)\n").view_of()) catch {
+        std.sys.IoError { .. } => ()
+    }
+
+    let dates = http.DateCache.new()
+    let ms = std.sys.Clock.now() / 1_000_000
+    provide { BloodwardenService(cfg) } {
+        loop {
+            reactor.wait(ms) catch {
+                std.sys.IoError { .. } => break
+            }
+            let now = dates.now()
+            reactor.dispatch_handler_service_sockets(transport, now) catch {
+                std.sys.IoError { .. } => break
+            }
+            ms = now.ms
+        }
+    }
+    reactor.close_sockets(transport)
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() == 0 {
+            return cmd_serve([])
+        }
+        let cmd = args[0]
+        if cmd == "serve" {
+            return cmd_serve(args)
+        }
+        if cmd == "trust" {
+            return cmd_trust(args)
+        }
+        if cmd == "untrust" {
+            return cmd_untrust()
+        }
+        if cmd == "user" && args.len() >= 2 {
+            let sub = args[1]
+            if sub == "create" {
+                return cmd_user_create(args)
+            }
+            if sub == "delete" {
+                return cmd_user_delete(args)
+            }
+            if sub == "list" {
+                return cmd_user_list(args)
+            }
+            if sub == "passwd" {
+                return cmd_user_passwd(args)
+            }
+        }
+        if cmd == "--help" || cmd == "-h" || cmd == "help" {
+            std.sys.Stdio.write_out(std.bytes.of_str(cmd_usage()).view_of()) catch {
+                std.sys.IoError { .. } => ()
+            }
+            return 0u8
+        }
+        std.sys.Stdio.eprintln(cmd_usage())
+        1u8
+    }
+}

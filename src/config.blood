@@ -1,0 +1,98 @@
+pub struct ServerConfig {
+    pub host: str = "127.0.0.1"
+    pub port: u16 = 8080u16
+    pub db_path: str = "blwd.db"
+    pub domain: str = "https://localhost:8080"
+    pub jwt_secret: str = ""
+    pub pbkdf2_server_iters: u32 = 100000u32
+    pub default_kdf_iters: u32 = 600000u32
+    pub token_ttl_secs: i64 = 7200
+    pub log_lvl: u8 = 1u8
+}
+
+/// XDG data directory: `$XDG_DATA_HOME/bloodwarden` else `$HOME/.local/share/bloodwarden` else `.`.
+pub fn default_data_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(xdg) {
+        if !xdg.trim().is_empty() {
+            return std.path.join(xdg, "bloodwarden")
+        }
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if !home.trim().is_empty() {
+            return std.path.join(home, ".local/share/bloodwarden")
+        }
+    }
+    "."
+}
+
+pub fn default_db_path() -> str needs { std.sys.Env } {
+    std.path.join(default_data_dir(), "blwd.db")
+}
+
+pub fn default_cert_dir() -> str needs { std.sys.Env } {
+    std.path.join(default_data_dir(), "certs")
+}
+
+pub fn ensure_parent_dir(path: str) needs { std.sys.Fs } {
+    let p = std.path.parent(path) catch {
+        std.NotFound { .. } => return
+    }
+    if !p.is_empty() && p != "." {
+        std.sys.Fs.make_dir_all(p) catch { std.sys.IoError { .. } => () }
+    }
+}
+
+/// Parse log level: ERR=0, WARN=1, DBG=2 (case-insensitive).
+pub fn parse_log_lvl(s: str) -> u8 {
+    let u = ascii_upper(s.trim())
+    if u == "DBG" || u == "DEBUG" {
+        2u8
+    } else if u == "WARN" || u == "WARNING" {
+        1u8
+    } else {
+        0u8
+    }
+}
+
+pub fn log_err(cfg: ServerConfig, msg: str) needs { std.sys.Stdio } {
+    let _ = cfg
+    std.sys.Stdio.eprintln("[ERR] $msg")
+}
+
+pub fn log_warn(cfg: ServerConfig, msg: str) needs { std.sys.Stdio } {
+    if cfg.log_lvl >= 1u8 {
+        std.sys.Stdio.eprintln("[WARN] $msg")
+    }
+}
+
+pub fn log_dbg(cfg: ServerConfig, msg: str) needs { std.sys.Stdio } {
+    if cfg.log_lvl >= 2u8 {
+        std.sys.Stdio.eprintln("[DBG] $msg")
+    }
+}
+
+pub fn default_config() -> ServerConfig {
+    ServerConfig {}
+}
+
+pub fn ipv4_to_u32(host: str) -> u32 fails { std.Malformed } {
+    if host == "localhost" {
+        return 0x7f000001u32
+    }
+    let parts = host.split(".")
+    if parts.len() != 4 {
+        fail std.Malformed { at: 0 }
+    }
+    let out: u32 = 0u32
+    for i in 0..4 {
+        let v = std.num.parse_u64(parts[i]) catch {
+            std.Malformed { .. } => fail std.Malformed { at: i }
+            std.Overflow { .. } => fail std.Malformed { at: i }
+        }
+        if v > 255 {
+            fail std.Malformed { at: i }
+        }
+        out = (out << 8) | (v & 0xff).to_u32()
+    }
+    out
+}

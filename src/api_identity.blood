@@ -1,0 +1,191 @@
+/// Build the Bitwarden `UserDecryptionOptions` JSON object expected by modern clients.
+pub fn user_decryption_options_json(u: User) -> str {
+    let mem = json_opt_i64(u.kdf_memory)
+    let para = json_opt_i64(u.kdf_parallelism)
+    let akey = json_str(u.akey)
+    let email = json_str(u.email)
+    let has_pw = !u.password_hash.is_empty()
+    let has_pw_s = json_bool(has_pw)
+    let unlock = if has_pw {
+        "{\"kdf\":{\"kdfType\":${u.kdf_type},\"iterations\":${u.kdf_iter},\"memory\":$mem,\"parallelism\":$para},\"masterKeyEncryptedUserKey\":$akey,\"masterKeyWrappedUserKey\":$akey,\"salt\":$email}"
+    } else {
+        "null"
+    }
+    "{\"hasMasterPassword\":$has_pw_s,\"masterPasswordUnlock\":$unlock,\"object\":\"userDecryptionOptions\"}"
+}
+
+pub fn account_keys_json(u: User) -> str {
+    let pub_k = json_opt_str(u.public_key)
+    let priv_k = json_opt_str(u.private_key)
+    if u.public_key.is_some() && u.private_key.is_some() {
+        "{\"publicKeyEncryptionKeyPair\":{\"wrappedPrivateKey\":$priv_k,\"publicKey\":$pub_k,\"signedPublicKey\":null,\"object\":\"publicKeyEncryptionKeyPair\"},\"securityState\":null,\"signatureKeyPair\":null,\"object\":\"privateKeys\"}"
+    } else {
+        "null"
+    }
+}
+
+pub fn master_password_policy_json() -> str {
+    "{\"Object\":\"masterPasswordPolicy\"}"
+}
+
+/// POST /identity/accounts/prelogin (and /api/accounts/prelogin)
+pub fn handle_prelogin(mut db: DbConn, cfg: ServerConfig, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    let v = std.json.Value.parse(body) catch {
+        std.json.Bad { .. } => return resp_error(400u16, "Invalid JSON")
+    }
+    let email = ascii_lower(j_str(v, "email", "").trim())
+    if email.is_empty() {
+        return resp_error(400u16, "Email is required")
+    }
+    let user_opt = find_user_by_email(mut db, email) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    let (kdf_type, kdf_iter, kdf_mem, kdf_para) = match user_opt {
+        .Some(u) => (u.kdf_type, u.kdf_iter, u.kdf_memory, u.kdf_parallelism)
+        .None => (0i64, cfg.default_kdf_iters.to_i64(), Option<i64>.None, Option<i64>.None)
+    }
+    let mem = json_opt_i64(kdf_mem)
+    let para = json_opt_i64(kdf_para)
+    resp_ok_json("{\"kdf\":$kdf_type,\"kdfIterations\":$kdf_iter,\"kdfMemory\":$mem,\"kdfParallelism\":$para,\"kdfSettings\":{\"iterations\":$kdf_iter,\"kdfType\":$kdf_type,\"memory\":$mem,\"parallelism\":$para},\"salt\":null}")
+}
+
+fn issue_tokens(
+    mut db: DbConn,
+    cfg: ServerConfig,
+    u: User,
+    device_id: str,
+    device_name: str,
+    device_type: i64,
+) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let now = now_unix_s()
+    let exp = now + cfg.token_ttl_secs
+    let now_iso = format_rfc3339(now)
+    let refresh_token = random_hex(32) catch {
+        CryptoError { .. } => return resp_error(500u16, "RNG error")
+    }
+    let dev_uuid = if device_id.is_empty() {
+        random_uuid() catch {
+            CryptoError { .. } => return resp_error(500u16, "RNG error")
+        }
+    } else {
+        device_id.clone()
+    }
+    upsert_device(mut db, Device {
+        uuid: dev_uuid.clone(),
+        user_uuid: u.uuid.clone(),
+        name: if device_name.is_empty() { "Bitwarden Extension" } else { device_name.clone() },
+        device_type: device_type,
+        refresh_token: refresh_token.clone(),
+        created_at: now_iso.clone(),
+        updated_at: now_iso,
+    }) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+
+    let sub = json_str(u.uuid)
+    let email = json_str(u.email)
+    let name = json_str(u.name)
+    let sstamp = json_str(u.security_stamp)
+    let dev = json_str(dev_uuid)
+    let iss = json_str("${cfg.domain}/identity")
+    let payload = "{\"nbf\":$now,\"exp\":$exp,\"iat\":$now,\"iss\":$iss,\"sub\":$sub,\"premium\":true,\"name\":$name,\"email\":$email,\"email_verified\":true,\"sstamp\":$sstamp,\"device\":$dev,\"scope\":[\"api\",\"offline_access\"],\"amr\":[\"Application\"]}"
+    let access_token = sign_jwt(cfg.jwt_secret, payload) catch {
+        CryptoError { .. } => return resp_error(500u16, "Token signing failed")
+    }
+
+    let at_j = json_str(access_token)
+    let rt_j = json_str(refresh_token)
+    let key_j = json_str(u.akey)
+    let pk_j = json_opt_str(u.private_key)
+    let mem_j = json_opt_i64(u.kdf_memory)
+    let para_j = json_opt_i64(u.kdf_parallelism)
+    let mpp = master_password_policy_json()
+    let akeys = account_keys_json(u)
+    let udo = user_decryption_options_json(u)
+    let ttl = cfg.token_ttl_secs
+
+    resp_ok_json("{\"access_token\":$at_j,\"expires_in\":$ttl,\"token_type\":\"Bearer\",\"refresh_token\":$rt_j,\"Key\":$key_j,\"PrivateKey\":$pk_j,\"Kdf\":${u.kdf_type},\"KdfIterations\":${u.kdf_iter},\"KdfMemory\":$mem_j,\"KdfParallelism\":$para_j,\"ForcePasswordReset\":false,\"MasterPasswordPolicy\":$mpp,\"scope\":\"api offline_access\",\"AccountKeys\":$akeys,\"UserDecryptionOptions\":$udo}")
+}
+
+fn resp_2fa_required() -> http.Response {
+    let mpp = master_password_policy_json()
+    resp_json(400u16, "{\"error\":\"invalid_grant\",\"error_description\":\"Two factor required.\",\"ErrorModel\":{\"Message\":\"Two factor required.\",\"Object\":\"error\"},\"TwoFactorProviders\":[\"0\"],\"TwoFactorProviders2\":{\"0\":null},\"MasterPasswordPolicy\":$mpp}")
+}
+
+/// POST /identity/connect/token
+pub fn handle_token(mut db: DbConn, cfg: ServerConfig, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let form = parse_form(body)
+    let grant = form.lookup("grant_type") ?? ""
+    if grant == "refresh_token" {
+        let rt = form.lookup("refresh_token") ?? ""
+        if rt.is_empty() {
+            return resp_json(400u16, "{\"error\":\"invalid_grant\",\"error_description\":\"Missing refresh token\"}")
+        }
+        let dev_opt = find_device_by_refresh_token(mut db, rt) catch {
+            DbError { .. } => return resp_error(500u16, "Database error")
+        }
+        let .Some(dev) = dev_opt else {
+            return resp_json(400u16, "{\"error\":\"invalid_grant\",\"error_description\":\"Invalid refresh token\"}")
+        }
+        let u_opt = find_user_by_uuid(mut db, dev.user_uuid) catch {
+            DbError { .. } => return resp_error(500u16, "Database error")
+        }
+        let .Some(u) = u_opt else {
+            return resp_json(400u16, "{\"error\":\"invalid_grant\",\"error_description\":\"User not found\"}")
+        }
+        return issue_tokens(mut db, cfg, u, dev.uuid, dev.name, dev.device_type)
+    }
+
+    if grant != "password" {
+        return resp_json(400u16, "{\"error\":\"unsupported_grant_type\",\"error_description\":\"Unsupported grant_type\"}")
+    }
+
+    let email = ascii_lower((form.lookup("username") ?? "").trim())
+    let password_hash = form.lookup("password") ?? ""
+    let dev_id = form.lookup("deviceidentifier") ?? ""
+    let dev_name = form.lookup("devicename") ?? "Bitwarden Extension"
+    let dev_type_str = form.lookup("devicetype") ?? "9"
+    let dev_type = std.num.parse_i64(dev_type_str) ?? 9
+
+    let u_opt = find_user_by_email(mut db, email) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    let .Some(u) = u_opt else {
+        return resp_json(400u16, "{\"error\":\"invalid_grant\",\"error_description\":\"Username or password is incorrect. Try again.\"}")
+    }
+    let ok = verify_server_password(password_hash, u.password_salt, u.password_hash, u.password_iter.to_u32())
+    if !ok {
+        return resp_json(400u16, "{\"error\":\"invalid_grant\",\"error_description\":\"Username or password is incorrect. Try again.\"}")
+    }
+
+    // Check if TOTP 2FA (type 0) is enabled for this user
+    let tf_opt = find_twofactor(mut db, u.uuid.clone(), 0) catch {
+        DbError { .. } => return resp_error(500u16, "Database error")
+    }
+    if tf_opt is .Some(tf) {
+        if tf.enabled {
+            let tf_token = form.lookup("twofactortoken") ?? ""
+            let tf_provider = form.lookup("twofactorprovider") ?? ""
+            if tf_token.is_empty() || tf_provider != "0" {
+                return resp_2fa_required()
+            }
+            let now = now_unix_s()
+            let matched = verify_totp(tf.data, tf_token, tf.last_used, now)
+            let .Some(step) = matched else {
+                return resp_json(400u16, "{\"error\":\"invalid_grant\",\"error_description\":\"Invalid TOTP code.\"}")
+            }
+            upsert_twofactor(mut db, TwoFactor {
+                uuid: tf.uuid,
+                user_uuid: tf.user_uuid,
+                atype: tf.atype,
+                enabled: tf.enabled,
+                data: tf.data,
+                last_used: step,
+            }) catch {
+                DbError { .. } => return resp_error(500u16, "Database error")
+            }
+        }
+    }
+
+    issue_tokens(mut db, cfg, u, dev_id, dev_name, dev_type)
+}
