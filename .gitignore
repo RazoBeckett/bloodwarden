@@ -1,0 +1,24 @@
+# Blood toolchain & store
+.blood/
+
+# Compiled binaries
+/blwd
+/bloodwarden
+/bitlite
+
+# Databases
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Local TLS certificates & keys
+certs/
+*.pem
+*.key
+
+# Editor / OS
+.DS_Store
+*.swp
+*.tmp
