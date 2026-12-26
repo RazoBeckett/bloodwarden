@@ -351,7 +351,7 @@ fn flag_val(args: Vec<str>, name: str) -> Option<str> {
 }
 
 fn cmd_usage() -> str {
-    "blwd (bloodwarden) - lightweight Bitwarden-compatible backend in Blood\n\nUsage:\n  blwd serve [--host 127.0.0.1] [--port 8080] [--db PATH|file:PATH|postgres://URL] [--domain https://localhost:8080] [--cert-dir DIR] [--cert CERT.pem --key KEY.pem] [--http] [--log-lvl=DBG|WARN|ERR]\n  blwd trust [--cert-dir DIR]\n  blwd untrust\n  blwd user create --email EMAIL --password PASSWORD [--name NAME] [--db PATH|postgres://URL]\n  blwd user delete --email EMAIL [--db PATH|postgres://URL]\n  blwd user list [--db PATH|postgres://URL]\n  blwd user passwd --email EMAIL --password NEW_PASSWORD [--db PATH|postgres://URL]\n\nDefaults:\n  --db       $$XDG_DATA_HOME/bloodwarden/blwd.db (else ~/.local/share/bloodwarden/blwd.db)\n  --cert-dir $$XDG_DATA_HOME/bloodwarden/certs   (else ~/.local/share/bloodwarden/certs)\n"
+    "blwd (bloodwarden) - lightweight Bitwarden-compatible backend in Blood\n\nUsage:\n  blwd serve [--host 127.0.0.1] [--port 16661] [--db PATH|file:PATH|postgres://URL] [--domain https://localhost:16661] [--cert-dir DIR] [--cert CERT.pem --key KEY.pem] [--http] [--log-lvl=DBG|WARN|ERR]\n  blwd trust [--cert-dir DIR]\n  blwd untrust\n  blwd user create --email EMAIL --password PASSWORD [--name NAME] [--db PATH|postgres://URL]\n  blwd user delete --email EMAIL [--db PATH|postgres://URL]\n  blwd user list [--db PATH|postgres://URL]\n  blwd user passwd --email EMAIL --password NEW_PASSWORD [--db PATH|postgres://URL]\n\nDefaults:\n  --db       $$XDG_DATA_HOME/bloodwarden/blwd.db (else ~/.local/share/bloodwarden/blwd.db)\n  --cert-dir $$XDG_DATA_HOME/bloodwarden/certs   (else ~/.local/share/bloodwarden/certs)\n"
 }
 
 fn cmd_user_create(args: Vec<str>) -> u8 needs { std.sys.Host } {
@@ -1013,8 +1013,8 @@ fn handle_tls_conn(
 
 fn cmd_serve(args: Vec<str>) -> u8 needs { std.sys.Host } {
     let host = flag_val(args, "--host") ?? "127.0.0.1"
-    let port_str = flag_val(args, "--port") ?? "8080"
-    let port = (std.num.parse_u64(port_str) ?? 8080).to_u16()
+    let port_str = flag_val(args, "--port") ?? "16661"
+    let port = (std.num.parse_u64(port_str) ?? 16661).to_u16()
     let db_path = flag_val(args, "--db") ?? default_db_path()
     let force_http = has_flag(args, "--http")
     let cert_dir = flag_val(args, "--cert-dir") ?? default_cert_dir()

@@ -1,8 +1,8 @@
 pub struct ServerConfig {
     pub host: str = "127.0.0.1"
-    pub port: u16 = 8080u16
+    pub port: u16 = 16661u16
     pub db_path: str = "blwd.db"
-    pub domain: str = "https://localhost:8080"
+    pub domain: str = "https://localhost:16661"
     pub jwt_secret: str = ""
     pub pbkdf2_server_iters: u32 = 100000u32
     pub default_kdf_iters: u32 = 600000u32
