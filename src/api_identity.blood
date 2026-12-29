@@ -159,7 +159,7 @@ pub fn handle_token(mut db: DbConn, cfg: ServerConfig, body: str) -> http.Respon
     }
 
     // Check if TOTP 2FA (type 0) is enabled for this user
-    let tf_opt = find_twofactor(mut db, u.uuid.clone(), 0) catch {
+    let tf_opt = find_twofactor(mut db, u.uuid, 0) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }
     if tf_opt is .Some(tf) {

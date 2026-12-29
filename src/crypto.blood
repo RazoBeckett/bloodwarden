@@ -220,26 +220,26 @@ pub fn generate_wrapped_rsa_keypair(user_key: [u8]) -> (str, str) needs { std.sy
     std.sys.arg(mut exp, pub_path)
     let _ = std.sys.Process.run(exp) catch {
         _ => {
-            std.sys.Fs.remove(priv_path) catch { std.sys.IoError { .. } => () }
+            let _ = try { std.sys.Fs.remove(priv_path)?; true } catch { std.sys.IoError { .. } => false }
             fail CryptoError { message: "openssl pubout failed" }
         }
     }
     let priv_der = std.sys.Fs.read(priv_path) catch {
         std.sys.IoError { .. } => {
-            std.sys.Fs.remove(priv_path) catch { std.sys.IoError { .. } => () }
-            std.sys.Fs.remove(pub_path) catch { std.sys.IoError { .. } => () }
+            let _ = try { std.sys.Fs.remove(priv_path)?; true } catch { std.sys.IoError { .. } => false }
+            let _ = try { std.sys.Fs.remove(pub_path)?; true } catch { std.sys.IoError { .. } => false }
             fail CryptoError { message: "failed to read generated private key" }
         }
     }
     let pub_der = std.sys.Fs.read(pub_path) catch {
         std.sys.IoError { .. } => {
-            std.sys.Fs.remove(priv_path) catch { std.sys.IoError { .. } => () }
-            std.sys.Fs.remove(pub_path) catch { std.sys.IoError { .. } => () }
+            let _ = try { std.sys.Fs.remove(priv_path)?; true } catch { std.sys.IoError { .. } => false }
+            let _ = try { std.sys.Fs.remove(pub_path)?; true } catch { std.sys.IoError { .. } => false }
             fail CryptoError { message: "failed to read generated public key" }
         }
     }
-    std.sys.Fs.remove(priv_path) catch { std.sys.IoError { .. } => () }
-    std.sys.Fs.remove(pub_path) catch { std.sys.IoError { .. } => () }
+    let _ = try { std.sys.Fs.remove(priv_path)?; true } catch { std.sys.IoError { .. } => false }
+    let _ = try { std.sys.Fs.remove(pub_path)?; true } catch { std.sys.IoError { .. } => false }
 
     let pub_b64 = std.enc.base64_str(pub_der.view_of(), .Standard)
     let wrapped_priv = encrypt_cipher_string_type2(user_key[0..32], user_key[32..64], priv_der.view_of())?

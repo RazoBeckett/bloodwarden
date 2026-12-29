@@ -162,7 +162,7 @@ pub fn parse_pg_url(url: str) -> pg.Config fails { DbError } {
         }
         match colon_opt {
             .Some(ci) => (url_decode(userinfo[0..ci].clone()), url_decode(userinfo[(ci + 1)..userinfo.len()].clone()))
-            .None => (url_decode(userinfo.clone()), "")
+            .None => (url_decode(userinfo), "")
         }
     }
 
@@ -261,7 +261,7 @@ fn to_sqlite_params(params: Vec<DbParam>) -> Vec<bsqlite.OwnedVal> {
     for i in 0..params.len() {
         match params[i] {
             .Null => out.push(.Null)
-            .Text(s) => out.push(bsqlite.OwnedVal.text(s.clone()))
+            .Text(s) => out.push(bsqlite.OwnedVal.text(s))
             .Int(n) => out.push(.Int(n))
         }
     }
@@ -273,7 +273,7 @@ fn to_pg_params(params: Vec<DbParam>) -> Vec<pg.Param> {
     for i in 0..params.len() {
         match params[i] {
             .Null => out.push(pg.Param.null())
-            .Text(s) => out.push(pg.Param.text(s.clone()))
+            .Text(s) => out.push(pg.Param.text(s))
             .Int(n) => out.push(pg.Param.text(std.text.show(n)))
         }
     }
@@ -412,7 +412,10 @@ fn col_i64(rows: DbRows, row: u64, col: u64) -> i64 {
 
 fn col_opt_i64(rows: DbRows, row: u64, col: u64) -> Option<i64> {
     match rows.rows[row][col] {
-        .Some(s) => try { .Some(std.num.parse_i64(s)?) } catch { _ => .None }
+        .Some(s) => try { .Some(std.num.parse_i64(s)?) } catch {
+            std.Malformed { .. } => .None
+            std.Overflow { .. } => .None
+        }
         .None => .None
     }
 }
@@ -525,10 +528,10 @@ pub fn insert_user(mut conn: DbConn, u: User) needs { std.sys.Fs, std.sys.Net, s
             opt_i64_param(u.kdf_memory),
             opt_i64_param(u.kdf_parallelism),
             .Text(u.akey.clone()),
-            opt_str_param(u.private_key.clone()),
-            opt_str_param(u.public_key.clone()),
+            opt_str_param(u.private_key),
+            opt_str_param(u.public_key),
             .Text(u.security_stamp.clone()),
-            opt_str_param(u.totp_recover.clone()),
+            opt_str_param(u.totp_recover),
             .Text(u.equivalent_domains.clone()),
             .Text(u.excluded_globals.clone()),
             .Text(u.created_at.clone()),
@@ -552,10 +555,10 @@ pub fn update_user(mut conn: DbConn, u: User) needs { std.sys.Fs, std.sys.Net, s
             opt_i64_param(u.kdf_memory),
             opt_i64_param(u.kdf_parallelism),
             .Text(u.akey.clone()),
-            opt_str_param(u.private_key.clone()),
-            opt_str_param(u.public_key.clone()),
+            opt_str_param(u.private_key),
+            opt_str_param(u.public_key),
             .Text(u.security_stamp.clone()),
-            opt_str_param(u.totp_recover.clone()),
+            opt_str_param(u.totp_recover),
             .Text(u.equivalent_domains.clone()),
             .Text(u.excluded_globals.clone()),
             .Text(u.updated_at.clone()),
@@ -754,7 +757,7 @@ pub fn upsert_folder(mut conn: DbConn, f: FolderRow) needs { std.sys.Fs, std.sys
 }
 
 pub fn delete_folder(mut conn: DbConn, uuid: str, user_uuid: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
-    let existing = find_folder(mut conn, uuid.clone(), user_uuid.clone())?
+    let existing = find_folder(mut conn, uuid, user_uuid)?
     if existing.is_none() { return false }
     db_exec(
         mut conn,
@@ -817,13 +820,13 @@ pub fn upsert_cipher(mut conn: DbConn, c: CipherRow) needs { std.sys.Fs, std.sys
         [
             .Text(c.uuid.clone()),
             .Text(c.user_uuid.clone()),
-            opt_str_param(c.folder_uuid.clone()),
+            opt_str_param(c.folder_uuid),
             .Int(c.atype),
             .Text(c.data.clone()),
             .Int(if c.favorite { 1 } else { 0 }),
             .Int(c.reprompt),
-            opt_str_param(c.deleted_at.clone()),
-            opt_str_param(c.archived_at.clone()),
+            opt_str_param(c.deleted_at),
+            opt_str_param(c.archived_at),
             .Text(c.created_at.clone()),
             .Text(c.updated_at.clone()),
         ],
@@ -831,7 +834,7 @@ pub fn upsert_cipher(mut conn: DbConn, c: CipherRow) needs { std.sys.Fs, std.sys
 }
 
 pub fn delete_cipher(mut conn: DbConn, uuid: str, user_uuid: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
-    let existing = find_cipher(mut conn, uuid.clone(), user_uuid.clone())?
+    let existing = find_cipher(mut conn, uuid, user_uuid)?
     if existing.is_none() { return false }
     db_exec(
         mut conn,
