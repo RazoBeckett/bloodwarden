@@ -22,7 +22,6 @@ test "aes256_fips197_vector" {
 }
 
 test "totp_rfc6238_vector_and_replay" {
-    // Base32("12345678901234567890") = GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ
     let secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
     let code = compute_totp(secret, 59) catch {
         CryptoError { .. } => {
@@ -33,15 +32,14 @@ test "totp_rfc6238_vector_and_replay" {
     assert(code == "287082")
     let ok_step = verify_totp(secret, "287082", -1, 59)
     assert(ok_step.is_some())
-    // Replaying same step must fail
     let replay = verify_totp(secret, "287082", 1, 59)
     assert(replay.is_none())
-    // Wrong code must fail
     let bad = verify_totp(secret, "000000", -1, 59)
     assert(bad.is_none())
 }
 
 test "jwt_hs256_roundtrip_and_tamper" {
+    provide { crypto.Unaudited } {
     let secret = "0123456789abcdef0123456789abcdef"
     let payload = "{\"sub\":\"user-1\",\"exp\":9999999999}"
     let tok = sign_jwt(secret, payload) catch {
@@ -61,6 +59,7 @@ test "jwt_hs256_roundtrip_and_tamper" {
         CryptoError { .. } => "err"
     }
     assert(bad_ok == "err")
+    }
 }
 
 test "parse_form_case_insensitive_and_decode" {

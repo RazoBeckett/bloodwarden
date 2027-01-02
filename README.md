@@ -28,14 +28,14 @@ Self-host the Bitwarden browser extension without a web UI, an admin panel, or a
 
 Requirements:
 
-- [Blood](https://github.com/anomalyco/blood) `0.0.23` (with Clang 16+)
+- [Blood](https://github.com/anomalyco/blood) `0.0.30` (with Clang 16+)
 - `openssl` — used once during `blwd user create` to generate an RSA-2048 keypair
 - `certutil` (optional, from the `nss` package) — for automatic Chrome/NSS trust on Linux
 
 Build from source:
 
 ```sh
-blood build -o ./blwd
+cd apps/bloodwarden && blood build -o ../../blwd
 ```
 
 Install to your `PATH` (optional):
@@ -128,5 +128,5 @@ journalctl --user -u blwd.service -f
 ```sh
 blood check
 blood test
-blood build -o ./blwd
+cd apps/bloodwarden && blood build -o ../../blwd
 ```

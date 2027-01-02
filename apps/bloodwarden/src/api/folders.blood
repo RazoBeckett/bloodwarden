@@ -5,8 +5,7 @@ pub fn folder_json(f: FolderRow) -> str {
     "{\"id\":$id_j,\"name\":$name_j,\"revisionDate\":$rev_j,\"object\":\"folder\"}"
 }
 
-/// GET /api/folders
-pub fn handle_list_folders(mut db: DbConn, u: User) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+pub fn handle_list_folders(mut db: DbConn, u: User) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } {
     let folders = list_folders_for_user(mut db, u.uuid) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }
@@ -20,8 +19,7 @@ pub fn handle_list_folders(mut db: DbConn, u: User) -> http.Response needs { std
     resp_ok_json(buf.to_str() ?? "{\"data\":[],\"object\":\"list\",\"continuationToken\":null}")
 }
 
-/// GET /api/folders/<id>
-pub fn handle_get_folder(mut db: DbConn, u: User, folder_id: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+pub fn handle_get_folder(mut db: DbConn, u: User, folder_id: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } {
     let f_opt = find_folder(mut db, folder_id, u.uuid) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }
@@ -31,8 +29,7 @@ pub fn handle_get_folder(mut db: DbConn, u: User, folder_id: str) -> http.Respon
     resp_ok_json(folder_json(f))
 }
 
-/// POST /api/folders
-pub fn handle_create_folder(mut db: DbConn, u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+pub fn handle_create_folder(mut db: DbConn, u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     let v = std.json.Value.parse(body) catch {
         std.json.Bad { .. } => return resp_error(400u16, "Invalid JSON")
     }
@@ -58,8 +55,7 @@ pub fn handle_create_folder(mut db: DbConn, u: User, body: str) -> http.Response
     resp_ok_json(folder_json(f))
 }
 
-/// PUT/POST /api/folders/<id>
-pub fn handle_update_folder(mut db: DbConn, u: User, folder_id: str, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+pub fn handle_update_folder(mut db: DbConn, u: User, folder_id: str, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     let f_opt = find_folder(mut db, folder_id, u.uuid) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }
@@ -84,8 +80,7 @@ pub fn handle_update_folder(mut db: DbConn, u: User, folder_id: str, body: str) 
     resp_ok_json(folder_json(f))
 }
 
-/// DELETE/POST /api/folders/<id>
-pub fn handle_delete_folder(mut db: DbConn, u: User, folder_id: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+pub fn handle_delete_folder(mut db: DbConn, u: User, folder_id: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     let deleted = delete_folder(mut db, folder_id, u.uuid) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }

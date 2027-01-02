@@ -2,14 +2,12 @@ pub struct CryptoError {
     pub message: str
 }
 
-/// Generate `n` cryptographically random bytes using the OS RNG.
 pub fn random_bytes(n: u64) -> Vec<u8> needs { std.sys.Random } fails { CryptoError } {
     std.sys.Random.bytes(n) catch {
         std.os.Errno { .. } => fail CryptoError { message: "os rng failed" }
     }
 }
 
-/// Generate `n` random bytes encoded as lowercase hex.
 pub fn random_hex(n: u64) -> str needs { std.sys.Random } fails { CryptoError } {
     let raw = random_bytes(n)?
     let out = std.bytes.Bytes.with_capacity(n * 2)
@@ -21,7 +19,6 @@ pub fn random_hex(n: u64) -> str needs { std.sys.Random } fails { CryptoError } 
     }
 }
 
-/// Generate a random RFC 4122 version 4 UUID string.
 pub fn random_uuid() -> str needs { std.sys.Random } fails { CryptoError } {
     let b = random_bytes(16)?
     b[6] = (b[6] & 0x0fu8) | 0x40u8
@@ -38,18 +35,15 @@ pub fn random_uuid() -> str needs { std.sys.Random } fails { CryptoError } {
     }
 }
 
-/// Generate a random Base32 string (no padding) of `n` raw bytes (20 bytes -> 32 chars).
 pub fn random_base32(n: u64) -> str needs { std.sys.Random } fails { CryptoError } {
     let raw = random_bytes(n)?
     std.enc.base32_str(raw.view_of(), .StandardNoPad)
 }
 
-/// Return current Unix timestamp in seconds.
 pub fn now_unix_s() -> i64 needs { std.sys.Clock } {
     std.time.wall_ns() / 1000000000
 }
 
-/// Return current Unix timestamp in milliseconds.
 pub fn now_unix_ms() -> i64 needs { std.sys.Clock } {
     std.time.wall_ns() / 1000000
 }
@@ -64,7 +58,6 @@ fn push_padded_u64(mut out: std.bytes.Bytes, v: u64, width: u64) {
     out.push_str(s)
 }
 
-/// Format a Unix second timestamp as RFC 3339 UTC string (e.g. "2026-12-26T08:15:00.000000Z").
 pub fn format_rfc3339(unix_s: i64) -> str {
     let days = if unix_s >= 0 {
         unix_s / 86400
@@ -96,8 +89,6 @@ pub fn now_rfc3339() -> str needs { std.sys.Clock } {
     format_rfc3339(now_unix_s())
 }
 
-/// Bitwarden client-side master key derivation (PBKDF2-HMAC-SHA256) used by the CLI
-/// when creating or resetting an account.
 pub fn derive_master_key_pbkdf2(email: str, password: str, iterations: u32) -> Vec<u8> fails { CryptoError } {
     let norm_email = ascii_lower(email.trim())
     std.crypto.pbkdf2_hmac_sha256(
@@ -110,7 +101,6 @@ pub fn derive_master_key_pbkdf2(email: str, password: str, iterations: u32) -> V
     }
 }
 
-/// Bitwarden client-side master password hash (PBKDF2(master_key, password, 1)), base64-encoded.
 pub fn derive_client_password_hash(master_key: [u8], password: str) -> str fails { CryptoError } {
     let raw = std.crypto.pbkdf2_hmac_sha256(
         master_key,
@@ -123,7 +113,6 @@ pub fn derive_client_password_hash(master_key: [u8], password: str) -> str fails
     std.enc.base64_str(raw.view_of(), .Standard)
 }
 
-/// Server-side password hash stored in the database: PBKDF2-HMAC-SHA256(client_hash, salt, iters).
 pub fn hash_server_password(client_hash: str, salt_b64: str, iterations: u32) -> str fails { CryptoError } {
     let salt = std.enc.base64_decode_vec(std.bytes.of_str(salt_b64).view_of(), .Standard) catch {
         std.Malformed { .. } => fail CryptoError { message: "invalid salt base64" }
@@ -139,7 +128,6 @@ pub fn hash_server_password(client_hash: str, salt_b64: str, iterations: u32) ->
     std.enc.base64_str(dk.view_of(), .Standard)
 }
 
-/// Constant-time verification of a client-submitted master password hash against stored salt/hash.
 pub fn verify_server_password(client_hash: str, salt_b64: str, stored_hash_b64: str, iterations: u32) -> bool {
     let computed = hash_server_password(client_hash, salt_b64, iterations) catch {
         CryptoError { .. } => return false
@@ -150,8 +138,6 @@ pub fn verify_server_password(client_hash: str, salt_b64: str, stored_hash_b64: 
     )
 }
 
-/// Encrypt `plain` with a 32-byte enc key + 32-byte mac key into Bitwarden CipherString type 2:
-/// "2.<iv_b64>|<ct_b64>|<mac_b64>" (AES-256-CBC-PKCS7 + HMAC-SHA256).
 pub fn encrypt_cipher_string_type2(enc_key: [u8], mac_key: [u8], plain: [u8]) -> str needs { std.sys.Random } fails { CryptoError } {
     let iv = random_bytes(16)?
     let ct = aes256_cbc_encrypt_pkcs7(enc_key, iv.view_of(), plain)
@@ -165,11 +151,7 @@ pub fn encrypt_cipher_string_type2(enc_key: [u8], mac_key: [u8], plain: [u8]) ->
     "2.$iv_b|$ct_b|$mac_b"
 }
 
-/// Create a genuine Bitwarden-compatible encrypted user symmetric key
-/// (CipherString type 2: AesCbc256_HmacSha256_B64, "2.<iv>|<ct>|<mac>"),
-/// returning `(akey, raw_user_key_64)`.
 pub fn generate_user_key_pair(master_key: [u8]) -> (str, Vec<u8>) needs { std.sys.Random } fails { CryptoError } {
-    // Expand master key with HKDF-SHA256 using Bitwarden's "enc" and "mac" info strings
     let enc_key = std.crypto.hkdf_sha256_expand(master_key, std.bytes.of_str("enc").view_of(), 32) catch {
         _ => fail CryptoError { message: "hkdf enc failed" }
     }
@@ -181,15 +163,6 @@ pub fn generate_user_key_pair(master_key: [u8]) -> (str, Vec<u8>) needs { std.sy
     (akey, user_key)
 }
 
-/// Create a Bitwarden-compatible encrypted user symmetric key (convenience wrapper).
-pub fn generate_encrypted_user_key(master_key: [u8]) -> str needs { std.sys.Random } fails { CryptoError } {
-    let (akey, _uk) = generate_user_key_pair(master_key)?
-    akey
-}
-
-/// Generate a real RSA-2048 keypair (via `openssl` once at user creation) and wrap the
-/// PKCS#8 private key DER using the user's 64-byte symmetric key (type 2 CipherString).
-/// Returns `(public_key_spki_b64, wrapped_private_key)`.
 pub fn generate_wrapped_rsa_keypair(user_key: [u8]) -> (str, str) needs { std.sys.Process, std.sys.Fs, std.sys.Random } fails { CryptoError } {
     let tag = random_hex(8)?
     let priv_path = "/tmp/bloodwarden-rsa-$tag.der"
@@ -246,7 +219,6 @@ pub fn generate_wrapped_rsa_keypair(user_key: [u8]) -> (str, str) needs { std.sy
     (pub_b64, wrapped_priv)
 }
 
-/// Compute a 6-digit RFC 6238 TOTP code for `secret_b32` at Unix time `unix_s` (30s step, SHA-1).
 pub fn compute_totp(secret_b32: str, unix_s: i64) -> str fails { CryptoError } {
     let clean = ascii_upper(secret_b32.trim().replace(" ", ""))
     let key = std.enc.base32_decode_vec(std.bytes.of_str(clean).view_of(), .StandardNoPad) catch {
@@ -269,8 +241,6 @@ pub fn compute_totp(secret_b32: str, unix_s: i64) -> str fails { CryptoError } {
     }
 }
 
-/// Verify a 6-digit TOTP code with +/-1 step clock drift window and replay protection.
-/// Returns `.Some(matched_time_step)` on success, or `.None` on failure.
 pub fn verify_totp(secret_b32: str, code: str, last_used_step: i64, unix_s: i64) -> Option<i64> {
     let trimmed = code.trim()
     if trimmed.len() != 6 {
@@ -295,8 +265,7 @@ pub fn verify_totp(secret_b32: str, code: str, last_used_step: i64, unix_s: i64)
     .None
 }
 
-/// Sign an HS256 JWT with a raw JSON payload string.
-pub fn sign_jwt(secret: str, payload_json: str) -> str fails { CryptoError } {
+pub fn sign_jwt(secret: str, payload_json: str) -> str needs { crypto.Crypto } fails { CryptoError } {
     let key = jwt.SigningKey.hs256(std.bytes.of_str(secret).view_of()) catch {
         _ => fail CryptoError { message: "invalid jwt signing key" }
     }
@@ -306,7 +275,6 @@ pub fn sign_jwt(secret: str, payload_json: str) -> str fails { CryptoError } {
     }
 }
 
-/// Verify an HS256 JWT signature and return its decoded payload JSON string.
 pub fn verify_jwt_raw(secret: str, token: str) -> str fails { CryptoError } {
     let parts = token.split(".")
     if parts.len() != 3 {

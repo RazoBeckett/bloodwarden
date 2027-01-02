@@ -10,7 +10,6 @@ pub struct ServerConfig {
     pub log_lvl: u8 = 1u8
 }
 
-/// XDG data directory: `$XDG_DATA_HOME/bloodwarden` else `$HOME/.local/share/bloodwarden` else `.`.
 pub fn default_data_dir() -> str needs { std.sys.Env } {
     if std.sys.Env.var("XDG_DATA_HOME") is .Some(xdg) {
         if !xdg.trim().is_empty() {
@@ -47,7 +46,6 @@ pub fn ensure_parent_dir(path: str) needs { std.sys.Fs } {
     }
 }
 
-/// Parse log level: ERR=0, WARN=1, DBG=2 (case-insensitive).
 pub fn parse_log_lvl(s: str) -> u8 {
     let u = ascii_upper(s.trim())
     if u == "DBG" || u == "DEBUG" {
