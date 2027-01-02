@@ -457,6 +457,24 @@ pub fn get_or_create_jwt_secret(mut conn: DbConn) -> str needs { std.sys.Fs, std
     secret
 }
 
+pub fn set_user_api_key(mut conn: DbConn, user_uuid: str, api_key: str) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
+    let key = "user_api_key:$user_uuid"
+    db_exec(
+        mut conn,
+        "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+        [.Text(key), .Text(api_key.clone())],
+    )?
+}
+
+pub fn get_user_api_key(mut conn: DbConn, user_uuid: str) -> Option<str> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
+    let key = "user_api_key:$user_uuid"
+    let rows = db_query(mut conn, "SELECT value FROM meta WHERE key = ?", [.Text(key)])?
+    if rows.len() == 0 { return .None }
+    let value = col_str(rows, 0, 0)
+    if value.is_empty() { return .None }
+    .Some(value)
+}
+
 fn read_user_row(rows: DbRows, r: u64) -> User {
     User {
         uuid: col_str(rows, r, 0),
@@ -587,6 +605,7 @@ pub fn delete_user_by_email(mut conn: DbConn, email: str) -> bool needs { std.sy
     db_exec(mut conn, "DELETE FROM folders WHERE user_uuid = ?", [.Text(u.uuid.clone())])?
     db_exec(mut conn, "DELETE FROM devices WHERE user_uuid = ?", [.Text(u.uuid.clone())])?
     db_exec(mut conn, "DELETE FROM twofactor WHERE user_uuid = ?", [.Text(u.uuid.clone())])?
+    db_exec(mut conn, "DELETE FROM meta WHERE key = ?", [.Text("user_api_key:${u.uuid}")])?
     db_exec(mut conn, "DELETE FROM users WHERE uuid = ?", [.Text(u.uuid)])?
     true
 }
@@ -596,6 +615,22 @@ pub fn upsert_device(mut conn: DbConn, d: Device) needs { std.sys.Fs, std.sys.Ne
     db_exec(
         mut conn,
         "INSERT INTO devices (uuid, user_uuid, name, device_type, refresh_token, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (uuid) DO UPDATE SET user_uuid = EXCLUDED.user_uuid, name = EXCLUDED.name, device_type = EXCLUDED.device_type, refresh_token = EXCLUDED.refresh_token, updated_at = EXCLUDED.updated_at",
+        [
+            .Text(d.uuid.clone()),
+            .Text(d.user_uuid.clone()),
+            .Text(d.name.clone()),
+            .Int(d.device_type),
+            .Text(d.refresh_token.clone()),
+            .Text(d.created_at.clone()),
+            .Text(d.updated_at.clone()),
+        ],
+    )?
+}
+
+pub fn upsert_api_device(mut conn: DbConn, d: Device) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
+    db_exec(
+        mut conn,
+        "INSERT INTO devices (uuid, user_uuid, name, device_type, refresh_token, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (uuid) DO UPDATE SET user_uuid = EXCLUDED.user_uuid, name = EXCLUDED.name, device_type = EXCLUDED.device_type, updated_at = EXCLUDED.updated_at",
         [
             .Text(d.uuid.clone()),
             .Text(d.user_uuid.clone()),

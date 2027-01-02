@@ -113,6 +113,68 @@ fn resp_2fa_required() -> http.Response {
 pub fn handle_token(mut db: DbConn, cfg: ServerConfig, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, crypto.Crypto, tls.Tls } {
     let form = parse_form(body)
     let grant = form.lookup("grant_type") ?? ""
+    if grant == "client_credentials" {
+        let client_id = form.lookup("client_id") ?? ""
+        let client_secret = form.lookup("client_secret") ?? ""
+        let device_id = form.lookup("deviceidentifier") ?? ""
+        let device_name = form.lookup("devicename") ?? "Bitwarden Extension"
+        let device_type = std.num.parse_i64(form.lookup("devicetype") ?? "9") ?? 9
+        if !client_id.starts_with("user.") || client_secret.is_empty() {
+            return resp_json(400u16, "{\"error\":\"invalid_grant\",\"error_description\":\"Invalid client credentials\"}")
+        }
+        let user_uuid = client_id[5..client_id.len()].clone()
+        let user_opt = find_user_by_uuid(mut db, user_uuid) catch {
+            DbError { .. } => return resp_error(500u16, "Database error")
+        }
+        let .Some(user) = user_opt else {
+            return resp_json(400u16, "{\"error\":\"invalid_grant\",\"error_description\":\"Invalid client credentials\"}")
+        }
+        let api_key_opt = get_user_api_key(mut db, user.uuid) catch {
+            DbError { .. } => return resp_error(500u16, "Database error")
+        }
+        let .Some(api_key) = api_key_opt else {
+            return resp_json(400u16, "{\"error\":\"invalid_grant\",\"error_description\":\"Invalid client credentials\"}")
+        }
+        let secret_matches = std.crypto.ct_eq(
+            std.bytes.of_str(api_key).view_of(),
+            std.bytes.of_str(client_secret).view_of(),
+        )
+        if !secret_matches {
+            return resp_json(400u16, "{\"error\":\"invalid_grant\",\"error_description\":\"Invalid client credentials\"}")
+        }
+        let now = now_unix_s()
+        let exp = now + cfg.token_ttl_secs
+        let device_uuid = if device_id.is_empty() {
+            random_uuid() catch { CryptoError { .. } => return resp_error(500u16, "RNG error") }
+        } else { device_id }
+        let now_iso = format_rfc3339(now)
+        upsert_api_device(mut db, Device {
+            uuid: device_uuid.clone(),
+            user_uuid: user.uuid.clone(),
+            name: device_name,
+            device_type: device_type,
+            refresh_token: "",
+            created_at: now_iso.clone(),
+            updated_at: now_iso,
+        }) catch { DbError { .. } => return resp_error(500u16, "Database error") }
+        let sub = json_str(user.uuid)
+        let email = json_str(user.email)
+        let name = json_str(user.name)
+        let sstamp = json_str(user.security_stamp)
+        let dev = json_str(device_uuid)
+        let iss = json_str("${cfg.domain}/identity")
+        let payload = "{\"nbf\":$now,\"exp\":$exp,\"iat\":$now,\"iss\":$iss,\"sub\":$sub,\"premium\":true,\"name\":$name,\"email\":$email,\"email_verified\":true,\"sstamp\":$sstamp,\"device\":$dev,\"scope\":[\"api\"],\"amr\":[\"Application\"]}"
+        let access_token = sign_jwt(cfg.jwt_secret, payload) catch {
+            CryptoError { .. } => return resp_error(500u16, "Token signing failed")
+        }
+        let access_token_json = json_str(access_token)
+        let key_json = json_str(user.akey)
+        let private_key_json = json_opt_str(user.private_key)
+        let account_keys = account_keys_json(user)
+        let decryption_options = user_decryption_options_json(user)
+        let ttl = cfg.token_ttl_secs
+        return resp_ok_json("{\"access_token\":$access_token_json,\"expires_in\":$ttl,\"token_type\":\"Bearer\",\"Key\":$key_json,\"PrivateKey\":$private_key_json,\"Kdf\":${user.kdf_type},\"KdfIterations\":${user.kdf_iter},\"KdfMemory\":${json_opt_i64(user.kdf_memory)},\"KdfParallelism\":${json_opt_i64(user.kdf_parallelism)},\"ForcePasswordReset\":false,\"scope\":\"api\",\"AccountKeys\":$account_keys,\"UserDecryptionOptions\":$decryption_options}")
+    }
     if grant == "refresh_token" {
         let rt = form.lookup("refresh_token") ?? ""
         if rt.is_empty() {

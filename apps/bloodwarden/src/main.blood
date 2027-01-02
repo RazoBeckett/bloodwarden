@@ -342,7 +342,47 @@ fn flag_val(args: Vec<str>, name: str) -> Option<str> {
 }
 
 fn cmd_usage() -> str {
-    "blwd (bloodwarden) - lightweight Bitwarden-compatible backend in Blood\n\nUsage:\n  blwd serve [--host 127.0.0.1] [--port 16661] [--db PATH|file:PATH|postgres://URL] [--domain https://localhost:16661] [--cert-dir DIR] [--cert CERT.pem --key KEY.pem] [--http] [--log-lvl=DBG|WARN|ERR]\n  blwd trust [--cert-dir DIR]\n  blwd untrust\n  blwd user create --email EMAIL --password PASSWORD [--name NAME] [--db PATH|postgres://URL]\n  blwd user delete --email EMAIL [--db PATH|postgres://URL]\n  blwd user list [--db PATH|postgres://URL]\n  blwd user passwd --email EMAIL --password NEW_PASSWORD [--db PATH|postgres://URL]\n\nDefaults:\n  --db       $$XDG_DATA_HOME/bloodwarden/blwd.db (else ~/.local/share/bloodwarden/blwd.db)\n  --cert-dir $$XDG_DATA_HOME/bloodwarden/certs   (else ~/.local/share/bloodwarden/certs)\n"
+    "blwd (bloodwarden) - lightweight Bitwarden-compatible backend in Blood\n\nUsage:\n  blwd serve [--host 127.0.0.1] [--port 16661] [--db PATH|file:PATH|postgres://URL] [--domain https://localhost:16661] [--cert-dir DIR] [--cert CERT.pem --key KEY.pem] [--http] [--log-lvl=DBG|WARN|ERR]\n  blwd trust [--cert-dir DIR]\n  blwd untrust\n  blwd user create --email EMAIL --password PASSWORD [--name NAME] [--db PATH|postgres://URL]\n  blwd user delete --email EMAIL [--db PATH|postgres://URL]\n  blwd user list [--db PATH|postgres://URL]\n  blwd user passwd --email EMAIL --password NEW_PASSWORD [--db PATH|postgres://URL]\n  blwd user credentials --email EMAIL [--db PATH|postgres://URL]\n\nDefaults:\n  --db       $$XDG_DATA_HOME/bloodwarden/blwd.db (else ~/.local/share/bloodwarden/blwd.db)\n  --cert-dir $$XDG_DATA_HOME/bloodwarden/certs   (else ~/.local/share/bloodwarden/certs)\n"
+}
+
+fn cmd_user_credentials(args: Vec<str>) -> u8 needs { std.sys.Host, crypto.Crypto, tls.Tls } {
+    let db_path = flag_val(args, "--db") ?? default_db_path()
+    let .Some(email_raw) = flag_val(args, "--email") else {
+        std.sys.Stdio.eprintln("error: --email is required")
+        return 1u8
+    }
+    let email = ascii_lower(email_raw.trim())
+    let conn = open_db(db_path) catch {
+        DbError { message } => {
+            std.sys.Stdio.eprintln("db error: $message")
+            return 1u8
+        }
+    }
+    defer close_db(move conn)
+    let user_opt = find_user_by_email(mut conn, email) catch {
+        DbError { message } => {
+            std.sys.Stdio.eprintln("db error: $message")
+            return 1u8
+        }
+    }
+    let .Some(user) = user_opt else {
+        std.sys.Stdio.eprintln("error: user $email not found")
+        return 1u8
+    }
+    let secret = random_hex(32) catch {
+        CryptoError { message } => {
+            std.sys.Stdio.eprintln("crypto error: $message")
+            return 1u8
+        }
+    }
+    set_user_api_key(mut conn, user.uuid, secret) catch {
+        DbError { message } => {
+            std.sys.Stdio.eprintln("db error: $message")
+            return 1u8
+        }
+    }
+    print_out("client_id=user.${user.uuid}\nclient_secret=$secret\n")
+    0u8
 }
 
 fn cmd_user_create(args: Vec<str>) -> u8 needs { std.sys.Host, crypto.Crypto, tls.Tls } {
@@ -1219,6 +1259,9 @@ pub fn main() -> u8 {
             }
             if sub == "passwd" {
                 return cmd_user_passwd(args)
+            }
+            if sub == "credentials" {
+                return cmd_user_credentials(args)
             }
         }
         if cmd == "--help" || cmd == "-h" || cmd == "help" {
