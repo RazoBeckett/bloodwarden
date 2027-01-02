@@ -2,20 +2,17 @@ pub struct DbError {
     pub message: str
 }
 
-/// Unified database connection supporting SQLite (`bsqlite`) and PostgreSQL (`pkg/pg`).
 pub linear enum DbConn {
     Sqlite(bsqlite.Database)
     Postgres(pg.Conn)
 }
 
-/// Portable query parameter passed to either SQLite or PostgreSQL.
 pub enum DbParam {
     Null
     Text(str)
     Int(i64)
 }
 
-/// Portable query result row stored as optional strings (NULL -> `.None`).
 pub struct DbRows {
     pub rows: Vec<Vec<Option<str>>>
 }
@@ -96,7 +93,6 @@ pub fn is_postgres_url(spec: str) -> bool {
     spec.starts_with("postgres://") || spec.starts_with("postgresql://")
 }
 
-/// Strip `file://`, `file:`, `sqlite://`, or `sqlite:` prefix from a SQLite path.
 pub fn normalize_sqlite_path(spec: str) -> str {
     if spec.starts_with("file://") {
         spec[7..spec.len()].clone()
@@ -111,7 +107,6 @@ pub fn normalize_sqlite_path(spec: str) -> str {
     }
 }
 
-/// Parse `postgres://[user[:password]@]host[:port]/database[?sslmode=...]` into `pg.Config`.
 pub fn parse_pg_url(url: str) -> pg.Config fails { DbError } {
     let rest = if url.starts_with("postgresql://") {
         url[13..url.len()].clone()
@@ -131,7 +126,6 @@ pub fn parse_pg_url(url: str) -> pg.Config fails { DbError } {
         .None => (rest.clone(), "")
     }
 
-    // Split path (database name) from authority
     let slash_idx = body_part.find("/") catch {
         std.NotFound { .. } => fail db_err("postgres URL missing /database")
     }
@@ -141,7 +135,6 @@ pub fn parse_pg_url(url: str) -> pg.Config fails { DbError } {
         fail db_err("postgres URL has empty database name")
     }
 
-    // Split user:pass from host:port
     let at_idx_opt: Option<u64> = try {
         .Some(authority.find("@")?)
     } catch {
@@ -202,7 +195,6 @@ pub fn parse_pg_url(url: str) -> pg.Config fails { DbError } {
     }
 }
 
-/// Convert `?` placeholders to PostgreSQL `$1`, `$2`, ... using bulk span copies.
 fn sql_to_pg(sql: str) -> str {
     let src: [u8] = sql
     let n = src.len
@@ -599,7 +591,6 @@ pub fn delete_user_by_email(mut conn: DbConn, email: str) -> bool needs { std.sy
     true
 }
 
-// --- Devices ---
 
 pub fn upsert_device(mut conn: DbConn, d: Device) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
     db_exec(
@@ -650,7 +641,6 @@ pub fn user_has_device(mut conn: DbConn, email: str, device_id: str) -> bool nee
     rows.len() > 0
 }
 
-// --- TwoFactor ---
 
 pub fn find_twofactor(mut conn: DbConn, user_uuid: str, atype: i64) -> Option<TwoFactor> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
     let rows = db_query(
@@ -717,7 +707,6 @@ pub fn delete_twofactor(mut conn: DbConn, user_uuid: str, atype: i64) needs { st
     )?
 }
 
-// --- Folders ---
 
 pub fn list_folders_for_user(mut conn: DbConn, user_uuid: str) -> Vec<FolderRow> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
     let rows = db_query(
@@ -784,7 +773,6 @@ pub fn delete_folder(mut conn: DbConn, uuid: str, user_uuid: str) -> bool needs 
     true
 }
 
-// --- Ciphers ---
 
 fn read_cipher_row(rows: DbRows, r: u64) -> CipherRow {
     CipherRow {

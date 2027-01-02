@@ -13,7 +13,6 @@ fn dispatch(
         return with_cors(http.Response.no_content())
     }
 
-    // --- Public meta & discovery ---
     if method == .Get && path == "/api/config" {
         return handle_config(cfg)
     }
@@ -27,7 +26,6 @@ fn dispatch(
         return handle_known_device(mut db, rx, head)
     }
 
-    // --- Public identity endpoints ---
     if method == .Post && (path == "/identity/accounts/prelogin" || path == "/identity/accounts/prelogin/password" || path == "/api/accounts/prelogin" || path == "/api/accounts/prelogin/password") {
         return handle_prelogin(mut db, cfg, body)
     }
@@ -44,7 +42,6 @@ fn dispatch(
         return resp_not_found()
     }
 
-    // --- Authenticated endpoints ---
     let user = authenticate(mut db, cfg.jwt_secret, rx, head) catch {
         AuthError { status, message } => {
             log_warn(cfg, "auth $status on $path: $message")
@@ -52,7 +49,6 @@ fn dispatch(
         }
     }
 
-    // Sync & Account
     if method == .Get && path == "/api/sync" {
         return handle_sync(mut db, user)
     }
@@ -90,7 +86,6 @@ fn dispatch(
         return handle_set_domains(mut db, mut user, body)
     }
 
-    // Two-Factor Authentication (TOTP)
     if method == .Get && path == "/api/two-factor" {
         return handle_get_twofactor(mut db, user)
     }
@@ -110,7 +105,6 @@ fn dispatch(
         return resp_ok_json("{\"isDeviceVerificationSectionEnabled\":false,\"unknownDeviceVerificationEnabled\":false,\"object\":\"deviceVerificationSettings\"}")
     }
 
-    // Lightweight stubs so Bitwarden extension does not error on optional features
     if method == .Get && (path == "/api/collections" || path == "/api/sends" || path == "/api/tasks" || path == "/api/devices" || path == "/api/organizations" || path == "/api/policies" || path == "/api/auth-requests" || path == "/api/auth-requests/pending" || path == "/api/emergency-access/trusted" || path == "/api/emergency-access/granted" || path == "/api/ciphers/organization-details") {
         return resp_ok_json("{\"data\":[],\"object\":\"list\",\"continuationToken\":null}")
     }
@@ -133,7 +127,6 @@ fn dispatch(
         return resp_json(404u16, "[]")
     }
 
-    // Ciphers
     if method == .Get && path == "/api/ciphers" {
         return handle_list_ciphers(mut db, user)
     }
@@ -207,7 +200,6 @@ fn dispatch(
         }
     }
 
-    // Folders
     if method == .Get && path == "/api/folders" {
         return handle_list_folders(mut db, user)
     }
@@ -295,7 +287,6 @@ fn is_valid_icon_host(host: str) -> bool {
 }
 
 fn handle_icon_redirect(path: str) -> http.Response {
-    // Expect /icons/<host>/icon.png
     let rest = path[7..path.len()].clone()
     let parts = rest.split("/")
     if parts.len() != 2 || parts[1] != "icon.png" {
@@ -662,7 +653,6 @@ fn random_serial16() -> [u8; 16] needs { std.sys.Random } fails { CryptoError } 
     for i in 0..16 {
         out[i] = raw[i]
     }
-    // Keep top bit clear (positive ASN.1 INTEGER) and ensure non-zero
     out[0] = out[0] & 0x7fu8
     if out[0] == 0u8 {
         out[0] = 0x01u8
@@ -682,8 +672,6 @@ fn random_p256_key() -> [u8; 32] needs { std.sys.Random } fails { CryptoError } 
     fail CryptoError { message: "failed to generate valid P-256 key" }
 }
 
-/// Generate a local EC P-256 CA (`ca.pem`) and a signed `localhost` leaf cert (`cert.pem`, `key.pem`)
-/// in pure Blood using `pkg/tls` — no C, FFI, or external tools required.
 fn ensure_local_certs(paths: LocalCertPaths) -> bool needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
     let cert_dir = paths.dir
     let cert_path = paths.cert
@@ -725,7 +713,6 @@ fn ensure_local_certs(paths: LocalCertPaths) -> bool needs { std.sys.Fs, std.sys
         }
     }
     let now_ns = std.time.wall_ns()
-    // Start 1 hour in the past to tolerate small clock skew; valid for 365 days
     let day_ns: i64 = 86_400_000_000_000
     let validity = tls.CertValidity {
         not_before: std.time.Timestamp { ns: now_ns - 3_600_000_000_000 },
@@ -810,8 +797,6 @@ fn run_ok(cmd: std.sys.Command) -> bool needs { std.sys.Process } {
     }
 }
 
-/// Mirror mkcert's Linux NSS trust flow: install `ca_path` into Chrome/Chromium's NSS DB
-/// via `certutil -A -d <profile> -t "C,," -n "bloodwarden Local CA" -i <ca_path>` (no sudo needed).
 fn trust_ca_in_nss(ca_path: str) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let profiles = nss_profiles()
     let installed: u64 = 0
@@ -937,7 +922,6 @@ fn handle_tls_conn(
         return
     }
 
-    // Read HTTP/1.1 headers + full Content-Length body over TLS
     let rx = std.bytes.Bytes.with_capacity(4096)
     let head_end: Option<u64> = .None
     let need_total: u64 = 0

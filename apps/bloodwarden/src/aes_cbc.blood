@@ -1,5 +1,3 @@
-// FIPS 197 AES-256-CBC with PKCS#7 padding for wrapping Bitwarden user symmetric keys
-// (CipherString type 2: "2.<iv_b64>|<ct_b64>|<mac_b64>").
 
 const SBOX: [u8; 256] = [
     0x63u8, 0x7cu8, 0x77u8, 0x7bu8, 0xf2u8, 0x6bu8, 0x6fu8, 0xc5u8, 0x30u8, 0x01u8, 0x67u8, 0x2bu8, 0xfeu8, 0xd7u8, 0xabu8, 0x76u8,
@@ -74,11 +72,9 @@ fn aes256_encrypt_block_rk(rk: [u8; 240], block: [u8]) -> [u8; 16] {
         s[i] = block[i] ^ rk[i]
     }
     for round in 1..=14 {
-        // SubBytes
         for i in 0..16 {
             s[i] = SBOX[s[i].to_u64()]
         }
-        // ShiftRows
         let t1 = s[1]
         s[1] = s[5]
         s[5] = s[9]
@@ -98,7 +94,6 @@ fn aes256_encrypt_block_rk(rk: [u8; 240], block: [u8]) -> [u8; 16] {
         s[7] = s[3]
         s[3] = t15
 
-        // MixColumns (skip on final round)
         if round < 14 {
             for c in 0..4 {
                 let idx = c * 4
@@ -113,7 +108,6 @@ fn aes256_encrypt_block_rk(rk: [u8; 240], block: [u8]) -> [u8; 16] {
                 s[idx + 3] = a3 ^ t ^ xtime(a3 ^ a0)
             }
         }
-        // AddRoundKey
         let off = round * 16
         for i in 0..16 {
             s[i] = s[i] ^ rk[off + i]
@@ -122,8 +116,6 @@ fn aes256_encrypt_block_rk(rk: [u8; 240], block: [u8]) -> [u8; 16] {
     s
 }
 
-/// Encrypt `plain` with AES-256-CBC + PKCS#7 padding. `key` must be 32 bytes, `iv` must be 16 bytes.
-/// Expands the AES-256 key schedule once and encrypts directly from `plain` without copying a padded buffer.
 pub fn aes256_cbc_encrypt_pkcs7(key: [u8], iv: [u8], plain: [u8]) -> Vec<u8> {
     let rk = expand_key_256(key)
     let pad_len = 16 - (plain.len % 16)
@@ -149,7 +141,6 @@ pub fn aes256_cbc_encrypt_pkcs7(key: [u8], iv: [u8], plain: [u8]) -> Vec<u8> {
         off += 16
     }
 
-    // Final PKCS#7 padded block on stack (no extra heap allocation)
     let rem = plain.len - full_end
     let pad_byte = pad_len.to_u8()
     for i in 0..rem {

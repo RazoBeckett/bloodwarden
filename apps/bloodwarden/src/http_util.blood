@@ -45,8 +45,6 @@ pub fn ascii_upper(s: str) -> str {
     std.text.from_utf8(dst) ?? s.clone()
 }
 
-/// Append a JSON-escaped string literal (including surrounding quotes) into `out`
-/// using SIMD scanning to bulk-copy unescaped spans.
 pub fn push_json_str(mut out: std.bytes.Bytes, s: str) {
     let src: [u8] = s
     let n = src.len
@@ -123,7 +121,6 @@ pub fn push_json_opt_str(mut out: std.bytes.Bytes, v: Option<str>) {
     }
 }
 
-/// Escape a string as a JSON string literal (including surrounding quotes).
 pub fn json_str(s: str) -> str {
     let out = std.bytes.Bytes.with_capacity(s.len() + 2)
     push_json_str(mut out, s)
@@ -175,7 +172,6 @@ pub fn resp_not_found() -> http.Response {
     resp_json(404u16, "{\"error\":{\"code\":404,\"reason\":\"Not Found\",\"description\":\"The requested resource could not be found.\"}}")
 }
 
-/// Read an optional UTF-8 request header by case-insensitive name.
 pub fn get_header(rx: [u8], head: http.RequestHead, name: str) -> Option<str> {
     let span = http.header(rx, head, name) catch {
         std.NotFound { .. } => return .None
@@ -186,7 +182,6 @@ pub fn get_header(rx: [u8], head: http.RequestHead, name: str) -> Option<str> {
     })
 }
 
-/// Decode a `application/x-www-form-urlencoded` component (`+` -> space, `%XX` -> byte).
 fn hex_nibble(b: u8) -> Option<u8> {
     if b >= '0' && b <= '9' {
         .Some(b - '0')
@@ -323,7 +318,6 @@ pub fn parse_query(query: str) -> Map<str, str> {
     parse_form(query)
 }
 
-/// Extract a string field from a JSON object, trying exact key then case-insensitive fallback.
 pub fn j_opt_str(v: std.json.Value, key: str) -> Option<str> {
     let f = v.get_view(key)
     match f {
@@ -362,8 +356,6 @@ pub fn j_bool(v: std.json.Value, key: str, fallback: bool) -> bool {
     }
 }
 
-/// Authenticate a request using `Authorization: Bearer <jwt>`, verifying signature, expiry,
-/// and security stamp against the database.
 pub fn authenticate(
     mut db: DbConn,
     jwt_secret: str,
@@ -408,7 +400,6 @@ pub fn authenticate(
     user
 }
 
-/// CORS headers so browser extensions can call the API without origin errors.
 pub fn with_cors(move r: http.Response) -> http.Response {
     r.with_header("Access-Control-Allow-Origin", "*")
         .with_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, PATCH, OPTIONS")
