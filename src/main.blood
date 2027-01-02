@@ -8,7 +8,7 @@ fn dispatch(
     body: str,
     rx: [u8],
     head: http.RequestHead,
-) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, crypto.Crypto, tls.Tls } {
     if method == .Options {
         return with_cors(http.Response.no_content())
     }
@@ -236,7 +236,7 @@ fn dispatch(
     resp_not_found()
 }
 
-layer BloodwardenService(cfg: ServerConfig): http.ConnHandler needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+layer BloodwardenService(cfg: ServerConfig): http.ConnHandler needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, crypto.Crypto, tls.Tls } {
     fn check_head(head: http.RequestHead, rx: [u8], date: [u8], mut tx: std.bytes.Bytes) -> bool {
         let _ = head
         let _ = rx
@@ -354,7 +354,7 @@ fn cmd_usage() -> str {
     "blwd (bloodwarden) - lightweight Bitwarden-compatible backend in Blood\n\nUsage:\n  blwd serve [--host 127.0.0.1] [--port 16661] [--db PATH|file:PATH|postgres://URL] [--domain https://localhost:16661] [--cert-dir DIR] [--cert CERT.pem --key KEY.pem] [--http] [--log-lvl=DBG|WARN|ERR]\n  blwd trust [--cert-dir DIR]\n  blwd untrust\n  blwd user create --email EMAIL --password PASSWORD [--name NAME] [--db PATH|postgres://URL]\n  blwd user delete --email EMAIL [--db PATH|postgres://URL]\n  blwd user list [--db PATH|postgres://URL]\n  blwd user passwd --email EMAIL --password NEW_PASSWORD [--db PATH|postgres://URL]\n\nDefaults:\n  --db       $$XDG_DATA_HOME/bloodwarden/blwd.db (else ~/.local/share/bloodwarden/blwd.db)\n  --cert-dir $$XDG_DATA_HOME/bloodwarden/certs   (else ~/.local/share/bloodwarden/certs)\n"
 }
 
-fn cmd_user_create(args: Vec<str>) -> u8 needs { std.sys.Host } {
+fn cmd_user_create(args: Vec<str>) -> u8 needs { std.sys.Host, crypto.Crypto, tls.Tls } {
     let db_path = flag_val(args, "--db") ?? default_db_path()
     let .Some(email_raw) = flag_val(args, "--email") else {
         std.sys.Stdio.eprintln("error: --email is required")
@@ -469,7 +469,7 @@ fn cmd_user_create(args: Vec<str>) -> u8 needs { std.sys.Host } {
     0u8
 }
 
-fn cmd_user_delete(args: Vec<str>) -> u8 needs { std.sys.Host } {
+fn cmd_user_delete(args: Vec<str>) -> u8 needs { std.sys.Host, crypto.Crypto, tls.Tls } {
     let db_path = flag_val(args, "--db") ?? default_db_path()
     let .Some(email) = flag_val(args, "--email") else {
         std.sys.Stdio.eprintln("error: --email is required")
@@ -496,7 +496,7 @@ fn cmd_user_delete(args: Vec<str>) -> u8 needs { std.sys.Host } {
     0u8
 }
 
-fn cmd_user_list(args: Vec<str>) -> u8 needs { std.sys.Host } {
+fn cmd_user_list(args: Vec<str>) -> u8 needs { std.sys.Host, crypto.Crypto, tls.Tls } {
     let db_path = flag_val(args, "--db") ?? default_db_path()
     let conn = open_db(db_path) catch {
         DbError { message } => {
@@ -522,7 +522,7 @@ fn cmd_user_list(args: Vec<str>) -> u8 needs { std.sys.Host } {
     0u8
 }
 
-fn cmd_user_passwd(args: Vec<str>) -> u8 needs { std.sys.Host } {
+fn cmd_user_passwd(args: Vec<str>) -> u8 needs { std.sys.Host, crypto.Crypto, tls.Tls } {
     let db_path = flag_val(args, "--db") ?? default_db_path()
     let .Some(email_raw) = flag_val(args, "--email") else {
         std.sys.Stdio.eprintln("error: --email is required")
@@ -900,7 +900,7 @@ fn has_flag(args: Vec<str>, name: str) -> bool {
     false
 }
 
-fn drive_tls_handshake(move hs: tls.io.Handshake) -> Option<tls.io.Stream> needs { std.sys.Net, std.sys.Clock } {
+fn drive_tls_handshake(move hs: tls.io.Handshake) -> Option<tls.io.Stream> needs { std.sys.Net, std.sys.Clock, tls.Tls } {
     let now_ms = std.sys.Clock.now() / 1_000_000
     let res = hs.drive(now_ms) catch {
         tls.io.HandshakeError.Timeout | tls.io.HandshakeError.Io | tls.io.HandshakeError.Protocol => return .None
@@ -913,10 +913,10 @@ fn drive_tls_handshake(move hs: tls.io.Handshake) -> Option<tls.io.Stream> needs
 
 fn handle_tls_conn(
     move fd: std.os.Fd,
-    tls_srv: tls.TlsServer,
+    tls_srv: tls.Server,
     cfg: ServerConfig,
     mut dates: http.DateCache,
-) needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio } {
+) needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Stdio, crypto.Crypto, tls.Tls } {
     let seed = random_seed32() catch {
         CryptoError { .. } => {
             std.sys.Net.close(move fd) catch {
@@ -926,7 +926,12 @@ fn handle_tls_conn(
         }
     }
     let start_ms = std.sys.Clock.now() / 1_000_000
-    let hs = tls.io.Handshake.server(tls_srv, move fd, seed, start_ms, 10_000u64)
+    let hs = tls.io.Handshake.server(tls_srv, move fd, seed, start_ms, 10_000u64) catch {
+        _ => {
+            log_warn(cfg, "TLS handshake failed")
+            return
+        }
+    }
     let stream_opt = drive_tls_handshake(move hs)
     let .Some(cur) = move stream_opt else {
         return
@@ -1033,7 +1038,7 @@ fn handle_tls_conn(
     let _ = cur.shutdown_write().close()
 }
 
-fn cmd_serve(args: Vec<str>) -> u8 needs { std.sys.Host } {
+fn cmd_serve(args: Vec<str>) -> u8 needs { std.sys.Host, crypto.Crypto, tls.Tls } {
     let host = flag_val(args, "--host") ?? "127.0.0.1"
     let port_str = flag_val(args, "--port") ?? "16661"
     let port = (std.num.parse_u64(port_str) ?? 16661).to_u16()
@@ -1139,7 +1144,7 @@ fn cmd_serve(args: Vec<str>) -> u8 needs { std.sys.Host } {
             fallback: .Some(0),
             alpn: ["http/1.1"],
         }
-        let tls_srv = tls.TlsServer.from_config(move tls_cfg) catch {
+        let tls_srv = tls.Tls.open_server(move tls_cfg) catch {
             _ => {
                 let _ = std.os.into_raw(move listener)
                 std.sys.Stdio.eprintln("error: failed to initialize TLS server")
@@ -1155,7 +1160,7 @@ fn cmd_serve(args: Vec<str>) -> u8 needs { std.sys.Host } {
             }
             handle_tls_conn(move client_fd, tls_srv, cfg, mut dates)
         }
-        tls_srv.close()
+        tls.Tls.close_server(move tls_srv)
         let _ = std.os.into_raw(move listener)
         return 0u8
     }
@@ -1167,10 +1172,12 @@ fn cmd_serve(args: Vec<str>) -> u8 needs { std.sys.Host } {
             return 1u8
         }
     }
-    let listen_fd = std.os.into_raw(move listener)
-    let transport = http.SocketTransport { listener: listen_fd }
+    let lfd = listener.borrow()
+    let listen_fd = lfd.raw_fd()
+    let transport = http.SocketTransport { listener: lfd }
     let reactor = http.Reactor.open(http.Config {}, listen_fd, 256) catch {
         std.sys.IoError { .. } => {
+            let _ = std.os.into_raw(move listener)
             std.sys.Stdio.eprintln("error: failed to open reactor")
             return 1u8
         }
@@ -1193,10 +1200,13 @@ fn cmd_serve(args: Vec<str>) -> u8 needs { std.sys.Host } {
         }
     }
     reactor.close_sockets(transport)
+    let _ = std.os.into_raw(move listener)
     0u8
 }
 
 pub fn main() -> u8 {
+    provide { crypto.Unaudited } {
+    provide { tls.Unaudited } {
     provide { std.sys.Host } {
         let args = std.os.args()
         if args.len() == 0 {
@@ -1233,5 +1243,7 @@ pub fn main() -> u8 {
         }
         std.sys.Stdio.eprintln(cmd_usage())
         1u8
+    }
+    }
     }
 }

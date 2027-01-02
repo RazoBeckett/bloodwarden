@@ -1,15 +1,17 @@
 Package {
     name: "bloodwarden"
     entry: "main"
+    toolchain: "0.0.30"
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
         Dep { name: "jwt", source: .Blood }
+        Dep { name: "crypto", source: .Blood }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
         Dep { name: "tls.io", source: .Blood, caps: [.Fs, .Net] }
         Dep { name: "pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
     ]
     grants: [
-        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
     ]
 }

@@ -296,7 +296,7 @@ pub fn verify_totp(secret_b32: str, code: str, last_used_step: i64, unix_s: i64)
 }
 
 /// Sign an HS256 JWT with a raw JSON payload string.
-pub fn sign_jwt(secret: str, payload_json: str) -> str fails { CryptoError } {
+pub fn sign_jwt(secret: str, payload_json: str) -> str needs { crypto.Crypto } fails { CryptoError } {
     let key = jwt.SigningKey.hs256(std.bytes.of_str(secret).view_of()) catch {
         _ => fail CryptoError { message: "invalid jwt signing key" }
     }

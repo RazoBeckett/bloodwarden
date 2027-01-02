@@ -112,7 +112,7 @@ fn cipher_from_json(user_uuid: str, existing_uuid: Option<str>, existing_created
 }
 
 /// GET /api/ciphers
-pub fn handle_list_ciphers(mut db: DbConn, u: User) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+pub fn handle_list_ciphers(mut db: DbConn, u: User) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } {
     let ciphers = list_ciphers_for_user(mut db, u.uuid) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }
@@ -127,7 +127,7 @@ pub fn handle_list_ciphers(mut db: DbConn, u: User) -> http.Response needs { std
 }
 
 /// GET /api/ciphers/<id> (and /details)
-pub fn handle_get_cipher(mut db: DbConn, u: User, cipher_id: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+pub fn handle_get_cipher(mut db: DbConn, u: User, cipher_id: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } {
     let c_opt = find_cipher(mut db, cipher_id, u.uuid) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }
@@ -138,7 +138,7 @@ pub fn handle_get_cipher(mut db: DbConn, u: User, cipher_id: str) -> http.Respon
 }
 
 /// POST /api/ciphers (and /api/ciphers/create)
-pub fn handle_create_cipher(mut db: DbConn, u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+pub fn handle_create_cipher(mut db: DbConn, u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     let v = std.json.Value.parse(body) catch {
         std.json.Bad { .. } => return resp_error(400u16, "Invalid JSON")
     }
@@ -157,7 +157,7 @@ pub fn handle_create_cipher(mut db: DbConn, u: User, body: str) -> http.Response
 }
 
 /// PUT/POST /api/ciphers/<id> (and /partial)
-pub fn handle_update_cipher(mut db: DbConn, u: User, cipher_id: str, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+pub fn handle_update_cipher(mut db: DbConn, u: User, cipher_id: str, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     let existing_opt = find_cipher(mut db, cipher_id, u.uuid) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }
@@ -184,7 +184,7 @@ pub fn handle_update_cipher(mut db: DbConn, u: User, cipher_id: str, body: str) 
 }
 
 /// DELETE /api/ciphers/<id> (permanent delete)
-pub fn handle_delete_cipher(mut db: DbConn, u: User, cipher_id: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+pub fn handle_delete_cipher(mut db: DbConn, u: User, cipher_id: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     let deleted = delete_cipher(mut db, cipher_id, u.uuid) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }
@@ -198,7 +198,7 @@ pub fn handle_delete_cipher(mut db: DbConn, u: User, cipher_id: str) -> http.Res
 }
 
 /// PUT/POST /api/ciphers/<id>/delete (soft delete to trash)
-pub fn handle_soft_delete_cipher(mut db: DbConn, u: User, cipher_id: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+pub fn handle_soft_delete_cipher(mut db: DbConn, u: User, cipher_id: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     let c_opt = find_cipher(mut db, cipher_id, u.uuid) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }
@@ -219,7 +219,7 @@ pub fn handle_soft_delete_cipher(mut db: DbConn, u: User, cipher_id: str) -> htt
 }
 
 /// PUT /api/ciphers/<id>/restore
-pub fn handle_restore_cipher(mut db: DbConn, u: User, cipher_id: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+pub fn handle_restore_cipher(mut db: DbConn, u: User, cipher_id: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     let c_opt = find_cipher(mut db, cipher_id, u.uuid) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }
@@ -240,7 +240,7 @@ pub fn handle_restore_cipher(mut db: DbConn, u: User, cipher_id: str) -> http.Re
 }
 
 /// PUT /api/ciphers/<id>/archive and /unarchive
-pub fn handle_set_archive_cipher(mut db: DbConn, u: User, cipher_id: str, archive: bool) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+pub fn handle_set_archive_cipher(mut db: DbConn, u: User, cipher_id: str, archive: bool) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     let c_opt = find_cipher(mut db, cipher_id, u.uuid) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }
@@ -261,7 +261,7 @@ pub fn handle_set_archive_cipher(mut db: DbConn, u: User, cipher_id: str, archiv
 }
 
 /// POST /api/ciphers/purge
-pub fn handle_purge_ciphers(mut db: DbConn, u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+pub fn handle_purge_ciphers(mut db: DbConn, u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     let v = std.json.Value.parse(body) catch {
         std.json.Bad { .. } => return resp_error(400u16, "Invalid JSON")
     }
@@ -279,7 +279,7 @@ pub fn handle_purge_ciphers(mut db: DbConn, u: User, body: str) -> http.Response
 }
 
 /// POST/PUT /api/ciphers/move
-pub fn handle_move_ciphers(mut db: DbConn, u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+pub fn handle_move_ciphers(mut db: DbConn, u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     let v = std.json.Value.parse(body) catch {
         std.json.Bad { .. } => return resp_error(400u16, "Invalid JSON")
     }
@@ -310,7 +310,7 @@ pub fn handle_move_ciphers(mut db: DbConn, u: User, body: str) -> http.Response 
 }
 
 /// POST/PUT/DELETE /api/ciphers/delete and DELETE /api/ciphers (bulk soft or hard delete)
-pub fn handle_bulk_delete_ciphers(mut db: DbConn, u: User, body: str, permanent: bool) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+pub fn handle_bulk_delete_ciphers(mut db: DbConn, u: User, body: str, permanent: bool) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     let v = std.json.Value.parse(body) catch {
         std.json.Bad { .. } => return resp_error(400u16, "Invalid JSON")
     }
@@ -343,7 +343,7 @@ pub fn handle_bulk_delete_ciphers(mut db: DbConn, u: User, body: str, permanent:
 }
 
 /// PUT /api/ciphers/restore (bulk restore)
-pub fn handle_bulk_restore_ciphers(mut db: DbConn, u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+pub fn handle_bulk_restore_ciphers(mut db: DbConn, u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     let v = std.json.Value.parse(body) catch {
         std.json.Bad { .. } => return resp_error(400u16, "Invalid JSON")
     }
@@ -379,7 +379,7 @@ pub fn handle_bulk_restore_ciphers(mut db: DbConn, u: User, body: str) -> http.R
 }
 
 /// PUT /api/ciphers/archive and /api/ciphers/unarchive (bulk)
-pub fn handle_bulk_archive_ciphers(mut db: DbConn, u: User, body: str, archive: bool) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+pub fn handle_bulk_archive_ciphers(mut db: DbConn, u: User, body: str, archive: bool) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     let v = std.json.Value.parse(body) catch {
         std.json.Bad { .. } => return resp_error(400u16, "Invalid JSON")
     }
@@ -408,7 +408,7 @@ pub fn handle_bulk_archive_ciphers(mut db: DbConn, u: User, body: str, archive: 
 }
 
 /// POST /api/ciphers/import
-pub fn handle_import_ciphers(mut db: DbConn, u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+pub fn handle_import_ciphers(mut db: DbConn, u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     let v = std.json.Value.parse(body) catch {
         std.json.Bad { .. } => return resp_error(400u16, "Invalid JSON")
     }

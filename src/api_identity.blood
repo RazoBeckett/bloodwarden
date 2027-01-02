@@ -29,7 +29,7 @@ pub fn master_password_policy_json() -> str {
 }
 
 /// POST /identity/accounts/prelogin (and /api/accounts/prelogin)
-pub fn handle_prelogin(mut db: DbConn, cfg: ServerConfig, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+pub fn handle_prelogin(mut db: DbConn, cfg: ServerConfig, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } {
     let v = std.json.Value.parse(body) catch {
         std.json.Bad { .. } => return resp_error(400u16, "Invalid JSON")
     }
@@ -56,7 +56,7 @@ fn issue_tokens(
     device_id: str,
     device_name: str,
     device_type: i64,
-) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, crypto.Crypto, tls.Tls } {
     let now = now_unix_s()
     let exp = now + cfg.token_ttl_secs
     let now_iso = format_rfc3339(now)
@@ -113,7 +113,7 @@ fn resp_2fa_required() -> http.Response {
 }
 
 /// POST /identity/connect/token
-pub fn handle_token(mut db: DbConn, cfg: ServerConfig, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+pub fn handle_token(mut db: DbConn, cfg: ServerConfig, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, crypto.Crypto, tls.Tls } {
     let form = parse_form(body)
     let grant = form.lookup("grant_type") ?? ""
     if grant == "refresh_token" {

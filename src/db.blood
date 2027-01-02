@@ -226,7 +226,7 @@ fn sql_to_pg(sql: str) -> str {
     out.to_str() ?? sql.clone()
 }
 
-pub fn open_db(spec: str) -> DbConn needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { DbError } {
+pub fn open_db(spec: str) -> DbConn needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls, crypto.Crypto } fails { DbError } {
     if is_postgres_url(spec) {
         let pg_cfg = parse_pg_url(spec)?
         let pg_conn = pg.connect(pg_cfg) catch {
@@ -256,7 +256,7 @@ pub fn open_db(spec: str) -> DbConn needs { std.sys.Fs, std.sys.Net, std.sys.Dns
     conn
 }
 
-pub fn close_db(move conn: DbConn) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+pub fn close_db(move conn: DbConn) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } {
     match move conn {
         .Sqlite(sq) => bsqlite.Database.close(move sq)
         .Postgres(pc) => pg.Conn.close(move pc)
@@ -287,7 +287,7 @@ fn to_pg_params(params: Vec<DbParam>) -> Vec<pg.Param> {
     out
 }
 
-fn db_exec(mut conn: DbConn, sql: str, params: Vec<DbParam>) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+fn db_exec(mut conn: DbConn, sql: str, params: Vec<DbParam>) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
     match move conn {
         .Sqlite(sq) => {
             let sp = to_sqlite_params(params)
@@ -330,7 +330,7 @@ fn sqlite_val_to_opt_str(v: bsqlite.OwnedVal) -> Option<str> {
     }
 }
 
-fn db_query(mut conn: DbConn, sql: str, params: Vec<DbParam>) -> DbRows needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+fn db_query(mut conn: DbConn, sql: str, params: Vec<DbParam>) -> DbRows needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
     match move conn {
         .Sqlite(sq) => {
             let sp = to_sqlite_params(params)
@@ -388,7 +388,7 @@ fn db_query(mut conn: DbConn, sql: str, params: Vec<DbParam>) -> DbRows needs { 
     }
 }
 
-pub fn init_schema(mut conn: DbConn) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+pub fn init_schema(mut conn: DbConn) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
     let stmts = [
         "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
         "CREATE TABLE IF NOT EXISTS users (uuid TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL, password_hash TEXT NOT NULL, password_salt TEXT NOT NULL, password_iter BIGINT NOT NULL, kdf_type BIGINT NOT NULL, kdf_iter BIGINT NOT NULL, kdf_memory BIGINT, kdf_parallelism BIGINT, akey TEXT NOT NULL, private_key TEXT, public_key TEXT, security_stamp TEXT NOT NULL, totp_recover TEXT, equivalent_domains TEXT NOT NULL DEFAULT '[]', excluded_globals TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, revision_ms BIGINT NOT NULL)",
@@ -441,7 +441,7 @@ fn opt_i64_param(v: Option<i64>) -> DbParam {
     }
 }
 
-pub fn get_or_create_jwt_secret(mut conn: DbConn) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random } fails { DbError } {
+pub fn get_or_create_jwt_secret(mut conn: DbConn) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, tls.Tls } fails { DbError } {
     let rows = db_query(mut conn, "SELECT value FROM meta WHERE key = ?", [.Text("jwt_secret")])?
     if rows.len() > 0 {
         let s = col_str(rows, 0, 0)
@@ -485,7 +485,7 @@ fn read_user_row(rows: DbRows, r: u64) -> User {
     }
 }
 
-pub fn find_user_by_email(mut conn: DbConn, email: str) -> Option<User> needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+pub fn find_user_by_email(mut conn: DbConn, email: str) -> Option<User> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
     let norm = ascii_lower(email.trim())
     let rows = db_query(
         mut conn,
@@ -496,7 +496,7 @@ pub fn find_user_by_email(mut conn: DbConn, email: str) -> Option<User> needs { 
     .Some(read_user_row(rows, 0))
 }
 
-pub fn find_user_by_uuid(mut conn: DbConn, uuid: str) -> Option<User> needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+pub fn find_user_by_uuid(mut conn: DbConn, uuid: str) -> Option<User> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
     let rows = db_query(
         mut conn,
         "SELECT uuid, email, name, password_hash, password_salt, password_iter, kdf_type, kdf_iter, kdf_memory, kdf_parallelism, akey, private_key, public_key, security_stamp, totp_recover, equivalent_domains, excluded_globals, created_at, updated_at, revision_ms FROM users WHERE uuid = ?",
@@ -506,7 +506,7 @@ pub fn find_user_by_uuid(mut conn: DbConn, uuid: str) -> Option<User> needs { st
     .Some(read_user_row(rows, 0))
 }
 
-pub fn list_users(mut conn: DbConn) -> Vec<User> needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+pub fn list_users(mut conn: DbConn) -> Vec<User> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
     let rows = db_query(
         mut conn,
         "SELECT uuid, email, name, password_hash, password_salt, password_iter, kdf_type, kdf_iter, kdf_memory, kdf_parallelism, akey, private_key, public_key, security_stamp, totp_recover, equivalent_domains, excluded_globals, created_at, updated_at, revision_ms FROM users ORDER BY email",
@@ -519,7 +519,7 @@ pub fn list_users(mut conn: DbConn) -> Vec<User> needs { std.sys.Fs, std.sys.Net
     out
 }
 
-pub fn insert_user(mut conn: DbConn, u: User) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+pub fn insert_user(mut conn: DbConn, u: User) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
     db_exec(
         mut conn,
         "INSERT INTO users (uuid, email, name, password_hash, password_salt, password_iter, kdf_type, kdf_iter, kdf_memory, kdf_parallelism, akey, private_key, public_key, security_stamp, totp_recover, equivalent_domains, excluded_globals, created_at, updated_at, revision_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -548,7 +548,7 @@ pub fn insert_user(mut conn: DbConn, u: User) needs { std.sys.Fs, std.sys.Net, s
     )?
 }
 
-pub fn update_user(mut conn: DbConn, u: User) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+pub fn update_user(mut conn: DbConn, u: User) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
     db_exec(
         mut conn,
         "UPDATE users SET name = ?, password_hash = ?, password_salt = ?, password_iter = ?, kdf_type = ?, kdf_iter = ?, kdf_memory = ?, kdf_parallelism = ?, akey = ?, private_key = ?, public_key = ?, security_stamp = ?, totp_recover = ?, equivalent_domains = ?, excluded_globals = ?, updated_at = ?, revision_ms = ? WHERE uuid = ?",
@@ -575,7 +575,7 @@ pub fn update_user(mut conn: DbConn, u: User) needs { std.sys.Fs, std.sys.Net, s
     )?
 }
 
-pub fn bump_user_revision(mut conn: DbConn, user_uuid: str, now_iso: str, rev_ms: i64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+pub fn bump_user_revision(mut conn: DbConn, user_uuid: str, now_iso: str, rev_ms: i64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
     db_exec(
         mut conn,
         "UPDATE users SET updated_at = ?, revision_ms = ? WHERE uuid = ?",
@@ -583,7 +583,7 @@ pub fn bump_user_revision(mut conn: DbConn, user_uuid: str, now_iso: str, rev_ms
     )?
 }
 
-pub fn delete_user_by_email(mut conn: DbConn, email: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+pub fn delete_user_by_email(mut conn: DbConn, email: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
     let user_opt = find_user_by_email(mut conn, email)?
     let .Some(u) = user_opt else { return false }
     db_exec(mut conn, "DELETE FROM ciphers WHERE user_uuid = ?", [.Text(u.uuid.clone())])?
@@ -596,7 +596,7 @@ pub fn delete_user_by_email(mut conn: DbConn, email: str) -> bool needs { std.sy
 
 // --- Devices ---
 
-pub fn upsert_device(mut conn: DbConn, d: Device) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+pub fn upsert_device(mut conn: DbConn, d: Device) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
     db_exec(
         mut conn,
         "INSERT INTO devices (uuid, user_uuid, name, device_type, refresh_token, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (uuid) DO UPDATE SET user_uuid = EXCLUDED.user_uuid, name = EXCLUDED.name, device_type = EXCLUDED.device_type, refresh_token = EXCLUDED.refresh_token, updated_at = EXCLUDED.updated_at",
@@ -612,7 +612,7 @@ pub fn upsert_device(mut conn: DbConn, d: Device) needs { std.sys.Fs, std.sys.Ne
     )?
 }
 
-pub fn find_device_by_refresh_token(mut conn: DbConn, token: str) -> Option<Device> needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+pub fn find_device_by_refresh_token(mut conn: DbConn, token: str) -> Option<Device> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
     let rows = db_query(
         mut conn,
         "SELECT uuid, user_uuid, name, device_type, refresh_token, created_at, updated_at FROM devices WHERE refresh_token = ?",
@@ -630,11 +630,11 @@ pub fn find_device_by_refresh_token(mut conn: DbConn, token: str) -> Option<Devi
     })
 }
 
-pub fn delete_devices_for_user(mut conn: DbConn, user_uuid: str) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+pub fn delete_devices_for_user(mut conn: DbConn, user_uuid: str) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
     db_exec(mut conn, "DELETE FROM devices WHERE user_uuid = ?", [.Text(user_uuid.clone())])?
 }
 
-pub fn user_has_device(mut conn: DbConn, email: str, device_id: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+pub fn user_has_device(mut conn: DbConn, email: str, device_id: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
     let u_opt = find_user_by_email(mut conn, email)?
     let .Some(u) = u_opt else { return false }
     let rows = db_query(
@@ -647,7 +647,7 @@ pub fn user_has_device(mut conn: DbConn, email: str, device_id: str) -> bool nee
 
 // --- TwoFactor ---
 
-pub fn find_twofactor(mut conn: DbConn, user_uuid: str, atype: i64) -> Option<TwoFactor> needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+pub fn find_twofactor(mut conn: DbConn, user_uuid: str, atype: i64) -> Option<TwoFactor> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
     let rows = db_query(
         mut conn,
         "SELECT uuid, user_uuid, atype, enabled, data, last_used FROM twofactor WHERE user_uuid = ? AND atype = ?",
@@ -664,7 +664,7 @@ pub fn find_twofactor(mut conn: DbConn, user_uuid: str, atype: i64) -> Option<Tw
     })
 }
 
-pub fn list_twofactor_for_user(mut conn: DbConn, user_uuid: str) -> Vec<TwoFactor> needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+pub fn list_twofactor_for_user(mut conn: DbConn, user_uuid: str) -> Vec<TwoFactor> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
     let rows = db_query(
         mut conn,
         "SELECT uuid, user_uuid, atype, enabled, data, last_used FROM twofactor WHERE user_uuid = ?",
@@ -684,7 +684,7 @@ pub fn list_twofactor_for_user(mut conn: DbConn, user_uuid: str) -> Vec<TwoFacto
     out
 }
 
-pub fn upsert_twofactor(mut conn: DbConn, tf: TwoFactor) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+pub fn upsert_twofactor(mut conn: DbConn, tf: TwoFactor) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
     db_exec(
         mut conn,
         "DELETE FROM twofactor WHERE user_uuid = ? AND atype = ?",
@@ -704,7 +704,7 @@ pub fn upsert_twofactor(mut conn: DbConn, tf: TwoFactor) needs { std.sys.Fs, std
     )?
 }
 
-pub fn delete_twofactor(mut conn: DbConn, user_uuid: str, atype: i64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+pub fn delete_twofactor(mut conn: DbConn, user_uuid: str, atype: i64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
     db_exec(
         mut conn,
         "DELETE FROM twofactor WHERE user_uuid = ? AND atype = ?",
@@ -714,7 +714,7 @@ pub fn delete_twofactor(mut conn: DbConn, user_uuid: str, atype: i64) needs { st
 
 // --- Folders ---
 
-pub fn list_folders_for_user(mut conn: DbConn, user_uuid: str) -> Vec<FolderRow> needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+pub fn list_folders_for_user(mut conn: DbConn, user_uuid: str) -> Vec<FolderRow> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
     let rows = db_query(
         mut conn,
         "SELECT uuid, user_uuid, name, created_at, updated_at FROM folders WHERE user_uuid = ?",
@@ -733,7 +733,7 @@ pub fn list_folders_for_user(mut conn: DbConn, user_uuid: str) -> Vec<FolderRow>
     out
 }
 
-pub fn find_folder(mut conn: DbConn, uuid: str, user_uuid: str) -> Option<FolderRow> needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+pub fn find_folder(mut conn: DbConn, uuid: str, user_uuid: str) -> Option<FolderRow> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
     let rows = db_query(
         mut conn,
         "SELECT uuid, user_uuid, name, created_at, updated_at FROM folders WHERE uuid = ? AND user_uuid = ?",
@@ -749,7 +749,7 @@ pub fn find_folder(mut conn: DbConn, uuid: str, user_uuid: str) -> Option<Folder
     })
 }
 
-pub fn upsert_folder(mut conn: DbConn, f: FolderRow) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+pub fn upsert_folder(mut conn: DbConn, f: FolderRow) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
     db_exec(
         mut conn,
         "INSERT INTO folders (uuid, user_uuid, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (uuid) DO UPDATE SET name = EXCLUDED.name, updated_at = EXCLUDED.updated_at",
@@ -763,7 +763,7 @@ pub fn upsert_folder(mut conn: DbConn, f: FolderRow) needs { std.sys.Fs, std.sys
     )?
 }
 
-pub fn delete_folder(mut conn: DbConn, uuid: str, user_uuid: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+pub fn delete_folder(mut conn: DbConn, uuid: str, user_uuid: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
     let existing = find_folder(mut conn, uuid, user_uuid)?
     if existing.is_none() { return false }
     db_exec(
@@ -797,7 +797,7 @@ fn read_cipher_row(rows: DbRows, r: u64) -> CipherRow {
     }
 }
 
-pub fn list_ciphers_for_user(mut conn: DbConn, user_uuid: str) -> Vec<CipherRow> needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+pub fn list_ciphers_for_user(mut conn: DbConn, user_uuid: str) -> Vec<CipherRow> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
     let rows = db_query(
         mut conn,
         "SELECT uuid, user_uuid, folder_uuid, atype, data, favorite, reprompt, deleted_at, archived_at, created_at, updated_at FROM ciphers WHERE user_uuid = ?",
@@ -810,7 +810,7 @@ pub fn list_ciphers_for_user(mut conn: DbConn, user_uuid: str) -> Vec<CipherRow>
     out
 }
 
-pub fn find_cipher(mut conn: DbConn, uuid: str, user_uuid: str) -> Option<CipherRow> needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+pub fn find_cipher(mut conn: DbConn, uuid: str, user_uuid: str) -> Option<CipherRow> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
     let rows = db_query(
         mut conn,
         "SELECT uuid, user_uuid, folder_uuid, atype, data, favorite, reprompt, deleted_at, archived_at, created_at, updated_at FROM ciphers WHERE uuid = ? AND user_uuid = ?",
@@ -820,7 +820,7 @@ pub fn find_cipher(mut conn: DbConn, uuid: str, user_uuid: str) -> Option<Cipher
     .Some(read_cipher_row(rows, 0))
 }
 
-pub fn upsert_cipher(mut conn: DbConn, c: CipherRow) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+pub fn upsert_cipher(mut conn: DbConn, c: CipherRow) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
     db_exec(
         mut conn,
         "INSERT INTO ciphers (uuid, user_uuid, folder_uuid, atype, data, favorite, reprompt, deleted_at, archived_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (uuid) DO UPDATE SET folder_uuid = EXCLUDED.folder_uuid, atype = EXCLUDED.atype, data = EXCLUDED.data, favorite = EXCLUDED.favorite, reprompt = EXCLUDED.reprompt, deleted_at = EXCLUDED.deleted_at, archived_at = EXCLUDED.archived_at, updated_at = EXCLUDED.updated_at",
@@ -840,7 +840,7 @@ pub fn upsert_cipher(mut conn: DbConn, c: CipherRow) needs { std.sys.Fs, std.sys
     )?
 }
 
-pub fn delete_cipher(mut conn: DbConn, uuid: str, user_uuid: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+pub fn delete_cipher(mut conn: DbConn, uuid: str, user_uuid: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
     let existing = find_cipher(mut conn, uuid, user_uuid)?
     if existing.is_none() { return false }
     db_exec(
@@ -851,6 +851,6 @@ pub fn delete_cipher(mut conn: DbConn, uuid: str, user_uuid: str) -> bool needs 
     true
 }
 
-pub fn purge_ciphers_for_user(mut conn: DbConn, user_uuid: str) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { DbError } {
+pub fn purge_ciphers_for_user(mut conn: DbConn, user_uuid: str) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } fails { DbError } {
     db_exec(mut conn, "DELETE FROM ciphers WHERE user_uuid = ?", [.Text(user_uuid.clone())])?
 }

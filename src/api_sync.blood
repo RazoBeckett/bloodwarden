@@ -36,7 +36,7 @@ pub fn handle_version() -> http.Response {
 }
 
 /// GET /api/sync
-pub fn handle_sync(mut db: DbConn, u: User) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+pub fn handle_sync(mut db: DbConn, u: User) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } {
     let tfs = list_twofactor_for_user(mut db, u.uuid) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }
@@ -73,7 +73,7 @@ pub fn handle_sync(mut db: DbConn, u: User) -> http.Response needs { std.sys.Fs,
 }
 
 /// GET /api/accounts/profile
-pub fn handle_get_profile(mut db: DbConn, u: User) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+pub fn handle_get_profile(mut db: DbConn, u: User) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } {
     let tfs = list_twofactor_for_user(mut db, u.uuid) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }
@@ -81,7 +81,7 @@ pub fn handle_get_profile(mut db: DbConn, u: User) -> http.Response needs { std.
 }
 
 /// PUT/POST /api/accounts/profile
-pub fn handle_update_profile(mut db: DbConn, mut u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+pub fn handle_update_profile(mut db: DbConn, mut u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     let v = std.json.Value.parse(body) catch {
         std.json.Bad { .. } => return resp_error(400u16, "Invalid JSON")
     }
@@ -115,7 +115,7 @@ pub fn handle_verify_password(u: User, body: str) -> http.Response {
 }
 
 /// POST /api/accounts/password
-pub fn handle_change_password(mut db: DbConn, mut u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+pub fn handle_change_password(mut db: DbConn, mut u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     let v = std.json.Value.parse(body) catch {
         std.json.Bad { .. } => return resp_error(400u16, "Invalid JSON")
     }
@@ -155,7 +155,7 @@ pub fn handle_change_password(mut db: DbConn, mut u: User, body: str) -> http.Re
 }
 
 /// POST /api/accounts/kdf
-pub fn handle_change_kdf(mut db: DbConn, mut u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+pub fn handle_change_kdf(mut db: DbConn, mut u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     let v = std.json.Value.parse(body) catch {
         std.json.Bad { .. } => return resp_error(400u16, "Invalid JSON")
     }
@@ -192,7 +192,7 @@ pub fn handle_change_kdf(mut db: DbConn, mut u: User, body: str) -> http.Respons
 }
 
 /// POST /api/accounts/keys
-pub fn handle_set_keys(mut db: DbConn, mut u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+pub fn handle_set_keys(mut db: DbConn, mut u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     let v = std.json.Value.parse(body) catch {
         std.json.Bad { .. } => return resp_error(400u16, "Invalid JSON")
     }
@@ -211,7 +211,7 @@ pub fn handle_set_keys(mut db: DbConn, mut u: User, body: str) -> http.Response 
 }
 
 /// POST /api/accounts/security-stamp
-pub fn handle_security_stamp(mut db: DbConn, mut u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+pub fn handle_security_stamp(mut db: DbConn, mut u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     let v = std.json.Value.parse(body) catch {
         std.json.Bad { .. } => return resp_error(400u16, "Invalid JSON")
     }
@@ -239,7 +239,7 @@ pub fn handle_get_domains(u: User) -> http.Response {
 }
 
 /// POST/PUT /api/settings/domains
-pub fn handle_set_domains(mut db: DbConn, mut u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+pub fn handle_set_domains(mut db: DbConn, mut u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     let v = std.json.Value.parse(body) catch {
         std.json.Bad { .. } => return resp_error(400u16, "Invalid JSON")
     }
@@ -258,7 +258,7 @@ pub fn handle_set_domains(mut db: DbConn, mut u: User, body: str) -> http.Respon
 }
 
 /// GET /api/devices/knowndevice
-pub fn handle_known_device(mut db: DbConn, rx: [u8], head: http.RequestHead) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+pub fn handle_known_device(mut db: DbConn, rx: [u8], head: http.RequestHead) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } {
     let email_b64 = get_header(rx, head, "x-request-email") ?? ""
     let dev_id = get_header(rx, head, "x-device-identifier") ?? ""
     if email_b64.is_empty() || dev_id.is_empty() {
@@ -277,7 +277,7 @@ pub fn handle_known_device(mut db: DbConn, rx: [u8], head: http.RequestHead) -> 
 // --- Two-Factor Authentication (TOTP, provider type 0) ---
 
 /// GET /api/two-factor
-pub fn handle_get_twofactor(mut db: DbConn, u: User) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+pub fn handle_get_twofactor(mut db: DbConn, u: User) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, tls.Tls } {
     let tfs = list_twofactor_for_user(mut db, u.uuid) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }
@@ -293,7 +293,7 @@ pub fn handle_get_twofactor(mut db: DbConn, u: User) -> http.Response needs { st
 }
 
 /// POST /api/two-factor/get-authenticator
-pub fn handle_get_authenticator(mut db: DbConn, u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random } {
+pub fn handle_get_authenticator(mut db: DbConn, u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, tls.Tls } {
     let v = std.json.Value.parse(body) catch {
         std.json.Bad { .. } => return resp_error(400u16, "Invalid JSON")
     }
@@ -322,7 +322,7 @@ pub fn handle_get_authenticator(mut db: DbConn, u: User, body: str) -> http.Resp
 }
 
 /// POST/PUT /api/two-factor/authenticator
-pub fn handle_enable_authenticator(mut db: DbConn, mut u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+pub fn handle_enable_authenticator(mut db: DbConn, mut u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     let v = std.json.Value.parse(body) catch {
         std.json.Bad { .. } => return resp_error(400u16, "Invalid JSON")
     }
@@ -365,7 +365,7 @@ pub fn handle_enable_authenticator(mut db: DbConn, mut u: User, body: str) -> ht
 }
 
 /// DELETE /api/two-factor/authenticator
-pub fn handle_disable_authenticator(mut db: DbConn, u: User) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+pub fn handle_disable_authenticator(mut db: DbConn, u: User) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     delete_twofactor(mut db, u.uuid, 0) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }
