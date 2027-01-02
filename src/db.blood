@@ -202,19 +202,26 @@ pub fn parse_pg_url(url: str) -> pg.Config fails { DbError } {
     }
 }
 
-/// Convert `?` placeholders to PostgreSQL `$1`, `$2`, ...
+/// Convert `?` placeholders to PostgreSQL `$1`, `$2`, ... using bulk span copies.
 fn sql_to_pg(sql: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(sql.len() + 16)
+    let src: [u8] = sql
+    let n = src.len
+    let out = std.bytes.Bytes.with_capacity(n + 24)
+    let start: u64 = 0
     let idx: u64 = 1
-    for i in 0..sql.len() {
-        let b = sql.byte(i)
-        if b == '?' {
+    for i in 0..n {
+        if src[i] == '?' {
+            if i > start {
+                out.push_bytes(src[start..i])
+            }
             out.push_byte('$')
-            out.push_str(std.text.show(idx))
+            out.push_u64(idx)
             idx += 1
-        } else {
-            out.push_byte(b)
+            start = i + 1
         }
+    }
+    if start < n {
+        out.push_bytes(src[start..n])
     }
     out.to_str() ?? sql.clone()
 }
