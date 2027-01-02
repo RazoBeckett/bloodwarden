@@ -35,7 +35,7 @@ Requirements:
 Build from source:
 
 ```sh
-blood build -o ./blwd
+cd apps/bloodwarden && blood build -o ../../blwd
 ```
 
 Install to your `PATH` (optional):
@@ -128,5 +128,5 @@ journalctl --user -u blwd.service -f
 ```sh
 blood check
 blood test
-blood build -o ./blwd
+cd apps/bloodwarden && blood build -o ../../blwd
 ```

@@ -396,6 +396,11 @@ pub fn init_schema(mut conn: DbConn) needs { std.sys.Fs, std.sys.Net, std.sys.Po
         "CREATE TABLE IF NOT EXISTS twofactor (uuid TEXT PRIMARY KEY, user_uuid TEXT NOT NULL, atype BIGINT NOT NULL, enabled BIGINT NOT NULL, data TEXT NOT NULL, last_used BIGINT NOT NULL DEFAULT 0)",
         "CREATE TABLE IF NOT EXISTS ciphers (uuid TEXT PRIMARY KEY, user_uuid TEXT NOT NULL, folder_uuid TEXT, atype BIGINT NOT NULL, data TEXT NOT NULL, favorite BIGINT NOT NULL DEFAULT 0, reprompt BIGINT NOT NULL DEFAULT 0, deleted_at TEXT, archived_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
         "CREATE TABLE IF NOT EXISTS folders (uuid TEXT PRIMARY KEY, user_uuid TEXT NOT NULL, name TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        "CREATE INDEX IF NOT EXISTS devices_user_uuid_idx ON devices (user_uuid)",
+        "CREATE INDEX IF NOT EXISTS devices_refresh_token_idx ON devices (refresh_token)",
+        "CREATE INDEX IF NOT EXISTS twofactor_user_type_idx ON twofactor (user_uuid, atype)",
+        "CREATE INDEX IF NOT EXISTS ciphers_user_folder_idx ON ciphers (user_uuid, folder_uuid)",
+        "CREATE INDEX IF NOT EXISTS folders_user_uuid_idx ON folders (user_uuid)",
     ]
     for i in 0..stmts.len() {
         db_exec(mut conn, stmts[i], [])?

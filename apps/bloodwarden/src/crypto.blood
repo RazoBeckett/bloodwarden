@@ -181,12 +181,6 @@ pub fn generate_user_key_pair(master_key: [u8]) -> (str, Vec<u8>) needs { std.sy
     (akey, user_key)
 }
 
-/// Create a Bitwarden-compatible encrypted user symmetric key (convenience wrapper).
-pub fn generate_encrypted_user_key(master_key: [u8]) -> str needs { std.sys.Random } fails { CryptoError } {
-    let (akey, _uk) = generate_user_key_pair(master_key)?
-    akey
-}
-
 /// Generate a real RSA-2048 keypair (via `openssl` once at user creation) and wrap the
 /// PKCS#8 private key DER using the user's 64-byte symmetric key (type 2 CipherString).
 /// Returns `(public_key_spki_b64, wrapped_private_key)`.
