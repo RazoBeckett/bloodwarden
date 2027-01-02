@@ -4,37 +4,71 @@ pub struct AuthError {
 }
 
 pub fn ascii_lower(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len())
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        if b >= 'A' && b <= 'Z' {
-            out.push_byte(b + 32u8)
-        } else {
-            out.push_byte(b)
-        }
+    let src: [u8] = s
+    let n = src.len
+    let dst = Vec.filled(n, 0u8)
+    let dst_slice = dst.items.slice_mut(0, n)
+    let i: u64 = 0
+    while i + 32 <= n {
+        let v = std.simd.u8x32.load_slice(src, i)
+        let lv = std.simd.u8x32.to_ascii_lower(v)
+        std.simd.u8x32.store_slice(lv, mut dst_slice, i)
+        i += 32
     }
-    out.to_str() ?? s.clone()
+    while i < n {
+        let b = src[i]
+        dst[i] = if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+        i += 1
+    }
+    std.text.from_utf8(dst) ?? s.clone()
 }
 
 pub fn ascii_upper(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len())
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        if b >= 'a' && b <= 'z' {
-            out.push_byte(b - 32u8)
-        } else {
-            out.push_byte(b)
-        }
+    let src: [u8] = s
+    let n = src.len
+    let dst = Vec.filled(n, 0u8)
+    let dst_slice = dst.items.slice_mut(0, n)
+    let diff = std.simd.u8x32.splat(32u8)
+    let i: u64 = 0
+    while i + 32 <= n {
+        let v = std.simd.u8x32.load_slice(src, i)
+        let m = std.simd.u8x32.in_range(v, 'a', 'z')
+        let uv = std.simd.u8x32.select(m, std.simd.u8x32.wrapping_sub(v, diff), v)
+        std.simd.u8x32.store_slice(uv, mut dst_slice, i)
+        i += 32
     }
-    out.to_str() ?? s.clone()
+    while i < n {
+        let b = src[i]
+        dst[i] = if b >= 'a' && b <= 'z' { b - 32u8 } else { b }
+        i += 1
+    }
+    std.text.from_utf8(dst) ?? s.clone()
 }
 
-/// Escape a string as a JSON string literal (including surrounding quotes).
-pub fn json_str(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len() + 2)
+/// Append a JSON-escaped string literal (including surrounding quotes) into `out`
+/// using SIMD scanning to bulk-copy unescaped spans.
+pub fn push_json_str(mut out: std.bytes.Bytes, s: str) {
+    let src: [u8] = s
+    let n = src.len
     out.push_byte('"')
-    for i in 0..s.len() {
-        let b = s.byte(i)
+    let q_vec = std.simd.u8x32.splat('"')
+    let bs_vec = std.simd.u8x32.splat('\\')
+    let ctrl_vec = std.simd.u8x32.splat(0x20u8)
+    let start: u64 = 0
+    let i: u64 = 0
+    while i + 32 <= n {
+        let v = std.simd.u8x32.load_slice(src, i)
+        let m = (v == q_vec) | (v == bs_vec) | (v < ctrl_vec)
+        let mask = std.simd.boolx32.bitmask(m)
+        if mask == 0u32 {
+            i += 32
+            continue
+        }
+        let hit = i + mask.trailing_zeros().to_u64()
+        if hit > start {
+            out.push_bytes(src[start..hit])
+        }
+        let b = src[hit]
         if b == '"' {
             out.push_str("\\\"")
         } else if b == '\\' {
@@ -45,14 +79,54 @@ pub fn json_str(s: str) -> str {
             out.push_str("\\r")
         } else if b == '\t' {
             out.push_str("\\t")
-        } else if b < 0x20u8 {
+        } else {
             out.push_str("\\u00")
             out.push_hex(b.to_u64(), 2, .Lower)
-        } else {
-            out.push_byte(b)
         }
+        i = hit + 1
+        start = i
+    }
+    while i < n {
+        let b = src[i]
+        if b == '"' || b == '\\' || b < 0x20u8 {
+            if i > start {
+                out.push_bytes(src[start..i])
+            }
+            if b == '"' {
+                out.push_str("\\\"")
+            } else if b == '\\' {
+                out.push_str("\\\\")
+            } else if b == '\n' {
+                out.push_str("\\n")
+            } else if b == '\r' {
+                out.push_str("\\r")
+            } else if b == '\t' {
+                out.push_str("\\t")
+            } else {
+                out.push_str("\\u00")
+                out.push_hex(b.to_u64(), 2, .Lower)
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    if start < n {
+        out.push_bytes(src[start..n])
     }
     out.push_byte('"')
+}
+
+pub fn push_json_opt_str(mut out: std.bytes.Bytes, v: Option<str>) {
+    match v {
+        .Some(s) => push_json_str(mut out, s)
+        .None => out.push_str("null")
+    }
+}
+
+/// Escape a string as a JSON string literal (including surrounding quotes).
+pub fn json_str(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 2)
+    push_json_str(mut out, s)
     out.to_str() ?? "\"\""
 }
 
@@ -88,14 +162,13 @@ pub fn resp_empty_json() -> http.Response {
 
 pub fn resp_error(status: u16, msg: str) -> http.Response {
     let m = json_str(msg)
-    let safe_body = "{\"message\":${m},\"validationErrors\":{\"\":[\"${m}\"]},\"exceptionMessage\":null,\"exceptionStackTrace\":null,\"innerExceptionMessage\":null,\"object\":\"error\"}"
-    // Keep validationErrors as proper JSON string array:
-    let out = "{\"message\":${m},\"validationErrors\":{\"\":["
-    let s = out.clone()
-    s.push(m)
-    s.push("]},\"exceptionMessage\":null,\"exceptionStackTrace\":null,\"innerExceptionMessage\":null,\"object\":\"error\"}")
-    let _ = safe_body
-    resp_json(status, s)
+    let out = std.bytes.Bytes.with_capacity(m.len() * 2 + 160)
+    out.push_str("{\"message\":")
+    out.push_str(m)
+    out.push_str(",\"validationErrors\":{\"\":[")
+    out.push_str(m)
+    out.push_str("]},\"exceptionMessage\":null,\"exceptionStackTrace\":null,\"innerExceptionMessage\":null,\"object\":\"error\"}")
+    resp_json(status, out.to_str() ?? "{\"message\":\"error\",\"object\":\"error\"}")
 }
 
 pub fn resp_not_found() -> http.Response {
@@ -126,55 +199,122 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-pub fn url_decode(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len())
+fn url_decode_slice(src: [u8], lower: bool) -> str {
+    let n = src.len
+    let out = std.bytes.Bytes.with_capacity(n)
+    let plus_vec = std.simd.u8x32.splat('+')
+    let pct_vec = std.simd.u8x32.splat('%')
+    let start: u64 = 0
     let i: u64 = 0
-    while i < s.len() {
-        let b = s.byte(i)
+    while i + 32 <= n {
+        let v = std.simd.u8x32.load_slice(src, i)
+        let m = (v == plus_vec) | (v == pct_vec)
+        let mask = std.simd.boolx32.bitmask(m)
+        if mask == 0u32 {
+            i += 32
+            continue
+        }
+        let hit = i + mask.trailing_zeros().to_u64()
+        if hit > start {
+            out.push_bytes(src[start..hit])
+        }
+        let b = src[hit]
         if b == '+' {
             out.push_byte(' ')
+            i = hit + 1
+        } else if hit + 2 < n {
+            match (hex_nibble(src[hit + 1]), hex_nibble(src[hit + 2])) {
+                (.Some(h), .Some(l)) => {
+                    out.push_byte((h << 4) | l)
+                    i = hit + 3
+                }
+                _ => {
+                    out.push_byte('%')
+                    i = hit + 1
+                }
+            }
+        } else {
+            out.push_byte('%')
+            i = hit + 1
+        }
+        start = i
+    }
+    while i < n {
+        let b = src[i]
+        if b == '+' {
+            if i > start {
+                out.push_bytes(src[start..i])
+            }
+            out.push_byte(' ')
             i += 1
-        } else if b == '%' && i + 2 < s.len() {
-            let hi = hex_nibble(s.byte(i + 1))
-            let lo = hex_nibble(s.byte(i + 2))
-            match (hi, lo) {
+            start = i
+        } else if b == '%' && i + 2 < n {
+            if i > start {
+                out.push_bytes(src[start..i])
+            }
+            match (hex_nibble(src[i + 1]), hex_nibble(src[i + 2])) {
                 (.Some(h), .Some(l)) => {
                     out.push_byte((h << 4) | l)
                     i += 3
                 }
                 _ => {
-                    out.push_byte(b)
+                    out.push_byte('%')
                     i += 1
                 }
             }
+            start = i
         } else {
-            out.push_byte(b)
             i += 1
         }
     }
-    out.to_str() ?? s.clone()
+    if start < n {
+        out.push_bytes(src[start..n])
+    }
+    if lower {
+        let decoded = out.slice_mut(0, out.len())
+        for j in 0..decoded.len {
+            let b = decoded[j]
+            if b >= 'A' && b <= 'Z' {
+                decoded[j] = b + 32u8
+            }
+        }
+    }
+    out.to_str() ?? ""
+}
+
+pub fn url_decode(s: str) -> str {
+    let src: [u8] = s
+    url_decode_slice(src, false)
 }
 
 pub fn parse_form(body: str) -> Map<str, str> {
     let m = Map.new()
-    if body.trim().is_empty() {
+    let trimmed = body.trim()
+    if trimmed.is_empty() {
         return m
     }
-    let pairs = body.split("&")
-    for i in 0..pairs.len() {
-        let pair = pairs[i]
-        if pair.is_empty() {
-            continue
+    let src: [u8] = trimmed
+    let n = src.len
+    let start: u64 = 0
+    while start < n {
+        let amp = start
+        while amp < n && src[amp] != '&' {
+            amp += 1
         }
-        let eq = pair.find("=") catch {
-            std.NotFound { .. } => {
-                m.insert(url_decode(pair), "")
-                continue
+        if amp > start {
+            let eq = start
+            while eq < amp && src[eq] != '=' {
+                eq += 1
+            }
+            if eq == amp {
+                m.insert(url_decode_slice(src[start..amp], true), "")
+            } else {
+                let k = url_decode_slice(src[start..eq], true)
+                let v = url_decode_slice(src[(eq + 1)..amp], false)
+                m.insert(k, v)
             }
         }
-        let k = ascii_lower(url_decode(pair[0..eq].clone()))
-        let v = url_decode(pair[(eq + 1)..pair.len()].clone())
-        m.insert(k, v)
+        start = amp + 1
     }
     m
 }

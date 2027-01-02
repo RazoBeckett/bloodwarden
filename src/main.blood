@@ -618,11 +618,27 @@ struct LocalCertPaths {
 }
 
 fn find_header_end(buf: [u8]) -> Option<u64> {
-    if buf.len < 4 {
+    let n = buf.len
+    if n < 4 {
         return .None
     }
+    let cr_vec = std.simd.u8x32.splat('\r')
+    let lf_vec = std.simd.u8x32.splat('\n')
     let i: u64 = 0
-    while i + 3 < buf.len {
+    while i + 35 <= n {
+        let v0 = std.simd.u8x32.load_slice(buf, i)
+        let v1 = std.simd.u8x32.load_slice(buf, i + 1)
+        let v2 = std.simd.u8x32.load_slice(buf, i + 2)
+        let v3 = std.simd.u8x32.load_slice(buf, i + 3)
+        let m = (v0 == cr_vec) & (v1 == lf_vec) & (v2 == cr_vec) & (v3 == lf_vec)
+        let mask = std.simd.boolx32.bitmask(m)
+        if mask != 0u32 {
+            return .Some(i + mask.trailing_zeros().to_u64() + 4)
+        }
+        i += 32
+    }
+    let limit = n - 3
+    while i < limit {
         if buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n' {
             return .Some(i + 4)
         }
