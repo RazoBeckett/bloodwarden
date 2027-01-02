@@ -1,37 +1,80 @@
-/// Format a CipherRow into the JSON shape expected by Bitwarden clients.
+fn push_json_field_or_null(mut out: std.bytes.Bytes, parsed: std.json.Value, key: str) {
+    match parsed.get_view(key) {
+        .Some(x) => out.push_str(x.encode())
+        .None => out.push_str("null")
+    }
+}
+
+/// Append a CipherRow JSON object directly into `out`, avoiding intermediate per-field allocations.
 /// All encrypted fields inside `c.data` (including `login.fido2Credentials` for passkeys,
 /// `login.totp`, `uris`, `card`, `identity`, `secureNote`, `sshKey`, `fields`, etc.) are
 /// preserved verbatim so nothing is ever stripped.
-pub fn cipher_json(c: CipherRow) -> str {
-    let id_j = json_str(c.uuid)
-    let user_j = json_str(c.user_uuid)
-    let folder_j = json_opt_str(c.folder_uuid)
-    let fav_s = json_bool(c.favorite)
-    let del_j = json_opt_str(c.deleted_at)
-    let arch_j = json_opt_str(c.archived_at)
-    let created_j = json_str(c.created_at)
-    let updated_j = json_str(c.updated_at)
+pub fn push_cipher_json(mut out: std.bytes.Bytes, c: CipherRow) {
+    out.push_str("{\"id\":")
+    push_json_str(mut out, c.uuid)
+    out.push_str(",\"organizationId\":null,\"folderId\":")
+    push_json_opt_str(mut out, c.folder_uuid)
+    out.push_str(",\"type\":")
+    out.push_i64(c.atype)
 
     // Parse the stored encrypted data blob and merge server-controlled metadata fields
-    let parsed = std.json.Value.parse(c.data) catch {
-        std.json.Bad { .. } => {
-            return "{\"id\":$id_j,\"organizationId\":null,\"folderId\":$folder_j,\"type\":${c.atype},\"name\":null,\"notes\":null,\"favorite\":$fav_s,\"reprompt\":${c.reprompt},\"fields\":null,\"login\":null,\"secureNote\":null,\"card\":null,\"identity\":null,\"sshKey\":null,\"attachments\":null,\"passwordHistory\":null,\"edit\":true,\"viewPassword\":true,\"permissions\":{\"delete\":true,\"restore\":true},\"organizationUseTotp\":false,\"creationDate\":$created_j,\"revisionDate\":$updated_j,\"deletedDate\":$del_j,\"archivedDate\":$arch_j,\"collectionIds\":[],\"object\":\"cipherDetails\"}"
+    let parsed_opt: Option<std.json.Value> = try {
+        .Some(std.json.Value.parse(c.data)?)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+    match parsed_opt {
+        .Some(parsed) => {
+            out.push_str(",\"name\":")
+            push_json_field_or_null(mut out, parsed, "name")
+            out.push_str(",\"notes\":")
+            push_json_field_or_null(mut out, parsed, "notes")
+            out.push_str(",\"key\":")
+            push_json_field_or_null(mut out, parsed, "key")
+            out.push_str(",\"favorite\":")
+            out.push_str(if c.favorite { "true" } else { "false" })
+            out.push_str(",\"reprompt\":")
+            out.push_i64(c.reprompt)
+            out.push_str(",\"fields\":")
+            push_json_field_or_null(mut out, parsed, "fields")
+            out.push_str(",\"login\":")
+            push_json_field_or_null(mut out, parsed, "login")
+            out.push_str(",\"secureNote\":")
+            push_json_field_or_null(mut out, parsed, "secureNote")
+            out.push_str(",\"card\":")
+            push_json_field_or_null(mut out, parsed, "card")
+            out.push_str(",\"identity\":")
+            push_json_field_or_null(mut out, parsed, "identity")
+            out.push_str(",\"sshKey\":")
+            push_json_field_or_null(mut out, parsed, "sshKey")
+            out.push_str(",\"attachments\":null,\"passwordHistory\":")
+            push_json_field_or_null(mut out, parsed, "passwordHistory")
+        }
+        .None => {
+            out.push_str(",\"name\":null,\"notes\":null,\"favorite\":")
+            out.push_str(if c.favorite { "true" } else { "false" })
+            out.push_str(",\"reprompt\":")
+            out.push_i64(c.reprompt)
+            out.push_str(",\"fields\":null,\"login\":null,\"secureNote\":null,\"card\":null,\"identity\":null,\"sshKey\":null,\"attachments\":null,\"passwordHistory\":null")
         }
     }
 
-    let name_j = match parsed.get_view("name") { .Some(x) => x.encode(), .None => "null" }
-    let notes_j = match parsed.get_view("notes") { .Some(x) => x.encode(), .None => "null" }
-    let key_j = match parsed.get_view("key") { .Some(x) => x.encode(), .None => "null" }
-    let fields_j = match parsed.get_view("fields") { .Some(x) => x.encode(), .None => "null" }
-    let login_j = match parsed.get_view("login") { .Some(x) => x.encode(), .None => "null" }
-    let note_j = match parsed.get_view("secureNote") { .Some(x) => x.encode(), .None => "null" }
-    let card_j = match parsed.get_view("card") { .Some(x) => x.encode(), .None => "null" }
-    let ident_j = match parsed.get_view("identity") { .Some(x) => x.encode(), .None => "null" }
-    let ssh_j = match parsed.get_view("sshKey") { .Some(x) => x.encode(), .None => "null" }
-    let pwh_j = match parsed.get_view("passwordHistory") { .Some(x) => x.encode(), .None => "null" }
-    let _ = user_j
+    out.push_str(",\"edit\":true,\"viewPassword\":true,\"permissions\":{\"delete\":true,\"restore\":true},\"organizationUseTotp\":false,\"creationDate\":")
+    push_json_str(mut out, c.created_at)
+    out.push_str(",\"revisionDate\":")
+    push_json_str(mut out, c.updated_at)
+    out.push_str(",\"deletedDate\":")
+    push_json_opt_str(mut out, c.deleted_at)
+    out.push_str(",\"archivedDate\":")
+    push_json_opt_str(mut out, c.archived_at)
+    out.push_str(",\"collectionIds\":[],\"object\":\"cipherDetails\"}")
+}
 
-    "{\"id\":$id_j,\"organizationId\":null,\"folderId\":$folder_j,\"type\":${c.atype},\"name\":$name_j,\"notes\":$notes_j,\"key\":$key_j,\"favorite\":$fav_s,\"reprompt\":${c.reprompt},\"fields\":$fields_j,\"login\":$login_j,\"secureNote\":$note_j,\"card\":$card_j,\"identity\":$ident_j,\"sshKey\":$ssh_j,\"attachments\":null,\"passwordHistory\":$pwh_j,\"edit\":true,\"viewPassword\":true,\"permissions\":{\"delete\":true,\"restore\":true},\"organizationUseTotp\":false,\"creationDate\":$created_j,\"revisionDate\":$updated_j,\"deletedDate\":$del_j,\"archivedDate\":$arch_j,\"collectionIds\":[],\"object\":\"cipherDetails\"}"
+/// Format a CipherRow into the JSON shape expected by Bitwarden clients.
+pub fn cipher_json(c: CipherRow) -> str {
+    let out = std.bytes.Bytes.with_capacity(c.data.len() + 420)
+    push_cipher_json(mut out, c)
+    out.to_str() ?? "{}"
 }
 
 fn cipher_from_json(user_uuid: str, existing_uuid: Option<str>, existing_created: Option<str>, v: std.json.Value, now_iso: str) -> CipherRow needs { std.sys.Random } fails { CryptoError } {
@@ -73,11 +116,11 @@ pub fn handle_list_ciphers(mut db: DbConn, u: User) -> http.Response needs { std
     let ciphers = list_ciphers_for_user(mut db, u.uuid) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }
-    let buf = std.bytes.Bytes.new()
+    let buf = std.bytes.Bytes.with_capacity(ciphers.len() * 512 + 64)
     buf.push_str("{\"data\":[")
     for i in 0..ciphers.len() {
         if i > 0 { buf.push_byte(',') }
-        buf.push_str(cipher_json(ciphers[i]))
+        push_cipher_json(mut buf, ciphers[i])
     }
     buf.push_str("],\"object\":\"list\",\"continuationToken\":null}")
     resp_ok_json(buf.to_str() ?? "{\"data\":[],\"object\":\"list\",\"continuationToken\":null}")

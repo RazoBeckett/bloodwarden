@@ -58,11 +58,11 @@ pub fn handle_sync(mut db: DbConn, u: User) -> http.Response needs { std.sys.Fs,
     let ciphers = list_ciphers_for_user(mut db, u.uuid) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }
-    let ciphers_buf = std.bytes.Bytes.new()
+    let ciphers_buf = std.bytes.Bytes.with_capacity(ciphers.len() * 512 + 2)
     ciphers_buf.push_byte('[')
     for i in 0..ciphers.len() {
         if i > 0 { ciphers_buf.push_byte(',') }
-        ciphers_buf.push_str(cipher_json(ciphers[i]))
+        push_cipher_json(mut ciphers_buf, ciphers[i])
     }
     ciphers_buf.push_byte(']')
     let ciphers_j = ciphers_buf.to_str() ?? "[]"
