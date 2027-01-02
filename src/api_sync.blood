@@ -37,13 +37,13 @@ pub fn handle_version() -> http.Response {
 
 /// GET /api/sync
 pub fn handle_sync(mut db: DbConn, u: User) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
-    let tfs = list_twofactor_for_user(mut db, u.uuid.clone()) catch {
+    let tfs = list_twofactor_for_user(mut db, u.uuid) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }
     let tf_enabled = tfs.len() > 0
     let profile = user_profile_json(u, tf_enabled)
 
-    let folders = list_folders_for_user(mut db, u.uuid.clone()) catch {
+    let folders = list_folders_for_user(mut db, u.uuid) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }
     let folders_buf = std.bytes.Bytes.new()
@@ -55,14 +55,14 @@ pub fn handle_sync(mut db: DbConn, u: User) -> http.Response needs { std.sys.Fs,
     folders_buf.push_byte(']')
     let folders_j = folders_buf.to_str() ?? "[]"
 
-    let ciphers = list_ciphers_for_user(mut db, u.uuid.clone()) catch {
+    let ciphers = list_ciphers_for_user(mut db, u.uuid) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }
-    let ciphers_buf = std.bytes.Bytes.new()
+    let ciphers_buf = std.bytes.Bytes.with_capacity(ciphers.len() * 512 + 2)
     ciphers_buf.push_byte('[')
     for i in 0..ciphers.len() {
         if i > 0 { ciphers_buf.push_byte(',') }
-        ciphers_buf.push_str(cipher_json(ciphers[i]))
+        push_cipher_json(mut ciphers_buf, ciphers[i])
     }
     ciphers_buf.push_byte(']')
     let ciphers_j = ciphers_buf.to_str() ?? "[]"
@@ -74,7 +74,7 @@ pub fn handle_sync(mut db: DbConn, u: User) -> http.Response needs { std.sys.Fs,
 
 /// GET /api/accounts/profile
 pub fn handle_get_profile(mut db: DbConn, u: User) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
-    let tfs = list_twofactor_for_user(mut db, u.uuid.clone()) catch {
+    let tfs = list_twofactor_for_user(mut db, u.uuid) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }
     resp_ok_json(user_profile_json(u, tfs.len() > 0))
@@ -90,7 +90,7 @@ pub fn handle_update_profile(mut db: DbConn, mut u: User, body: str) -> http.Res
     }
     u.updated_at = now_rfc3339()
     u.revision_ms = now_unix_ms()
-    update_user(mut db, u.clone()) catch {
+    update_user(mut db, u) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }
     handle_get_profile(mut db, u)
@@ -145,7 +145,7 @@ pub fn handle_change_password(mut db: DbConn, mut u: User, body: str) -> http.Re
     }
     u.updated_at = now_rfc3339()
     u.revision_ms = now_unix_ms()
-    update_user(mut db, u.clone()) catch {
+    update_user(mut db, u) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }
     delete_devices_for_user(mut db, u.uuid) catch {
@@ -204,7 +204,7 @@ pub fn handle_set_keys(mut db: DbConn, mut u: User, body: str) -> http.Response 
     }
     u.updated_at = now_rfc3339()
     u.revision_ms = now_unix_ms()
-    update_user(mut db, u.clone()) catch {
+    update_user(mut db, u) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }
     handle_get_profile(mut db, u)
@@ -224,7 +224,7 @@ pub fn handle_security_stamp(mut db: DbConn, mut u: User, body: str) -> http.Res
     }
     u.updated_at = now_rfc3339()
     u.revision_ms = now_unix_ms()
-    update_user(mut db, u.clone()) catch {
+    update_user(mut db, u) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }
     delete_devices_for_user(mut db, u.uuid) catch {
@@ -293,7 +293,7 @@ pub fn handle_get_twofactor(mut db: DbConn, u: User) -> http.Response needs { st
 }
 
 /// POST /api/two-factor/get-authenticator
-pub fn handle_get_authenticator(mut db: DbConn, u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+pub fn handle_get_authenticator(mut db: DbConn, u: User, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random } {
     let v = std.json.Value.parse(body) catch {
         std.json.Bad { .. } => return resp_error(400u16, "Invalid JSON")
     }
@@ -301,7 +301,7 @@ pub fn handle_get_authenticator(mut db: DbConn, u: User, body: str) -> http.Resp
     if !verify_server_password(pw_hash, u.password_salt, u.password_hash, u.password_iter.to_u32()) {
         return resp_error(400u16, "Invalid password")
     }
-    let tf_opt = find_twofactor(mut db, u.uuid.clone(), 0) catch {
+    let tf_opt = find_twofactor(mut db, u.uuid, 0) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }
     let (enabled, key) = match tf_opt {
@@ -316,7 +316,7 @@ pub fn handle_get_authenticator(mut db: DbConn, u: User, body: str) -> http.Resp
     let key_j = json_str(key)
     let en_s = json_bool(enabled)
     let uv_tok = json_str(random_hex(16) catch {
-        CryptoError { .. } => ""
+        CryptoError { .. } => return resp_error(500u16, "RNG error")
     })
     resp_ok_json("{\"authenticator\":{\"enabled\":$en_s,\"key\":$key_j},\"userVerificationToken\":$uv_tok}")
 }
@@ -366,7 +366,7 @@ pub fn handle_enable_authenticator(mut db: DbConn, mut u: User, body: str) -> ht
 
 /// DELETE /api/two-factor/authenticator
 pub fn handle_disable_authenticator(mut db: DbConn, u: User) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
-    delete_twofactor(mut db, u.uuid.clone(), 0) catch {
+    delete_twofactor(mut db, u.uuid, 0) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }
     bump_user_revision(mut db, u.uuid, now_rfc3339(), now_unix_ms()) catch {

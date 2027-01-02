@@ -49,7 +49,7 @@ pub fn handle_create_folder(mut db: DbConn, u: User, body: str) -> http.Response
         created_at: now_iso.clone(),
         updated_at: now_iso.clone(),
     }
-    upsert_folder(mut db, f.clone()) catch {
+    upsert_folder(mut db, f) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }
     bump_user_revision(mut db, u.uuid, now_iso, now_ms) catch {
@@ -60,7 +60,7 @@ pub fn handle_create_folder(mut db: DbConn, u: User, body: str) -> http.Response
 
 /// PUT/POST /api/folders/<id>
 pub fn handle_update_folder(mut db: DbConn, u: User, folder_id: str, body: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
-    let f_opt = find_folder(mut db, folder_id, u.uuid.clone()) catch {
+    let f_opt = find_folder(mut db, folder_id, u.uuid) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }
     let .Some(f) = f_opt else {
@@ -75,7 +75,7 @@ pub fn handle_update_folder(mut db: DbConn, u: User, folder_id: str, body: str) 
     let now_iso = now_rfc3339()
     let now_ms = now_unix_ms()
     f.updated_at = now_iso.clone()
-    upsert_folder(mut db, f.clone()) catch {
+    upsert_folder(mut db, f) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }
     bump_user_revision(mut db, u.uuid, now_iso, now_ms) catch {
@@ -86,7 +86,7 @@ pub fn handle_update_folder(mut db: DbConn, u: User, folder_id: str, body: str) 
 
 /// DELETE/POST /api/folders/<id>
 pub fn handle_delete_folder(mut db: DbConn, u: User, folder_id: str) -> http.Response needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
-    let deleted = delete_folder(mut db, folder_id, u.uuid.clone()) catch {
+    let deleted = delete_folder(mut db, folder_id, u.uuid) catch {
         DbError { .. } => return resp_error(500u16, "Database error")
     }
     if !deleted {

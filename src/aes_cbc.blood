@@ -22,6 +22,7 @@ const SBOX: [u8; 256] = [
 
 const RCON: [u8; 8] = [0x01u8, 0x02u8, 0x04u8, 0x08u8, 0x10u8, 0x20u8, 0x40u8, 0x80u8]
 
+@inline(always)
 fn xtime(x: u8) -> u8 {
     let hi = (x & 0x80u8) != 0u8
     let shifted = (x.to_u64() << 1).to_u8()
@@ -66,8 +67,8 @@ fn expand_key_256(key: [u8]) -> [u8; 240] {
     rk
 }
 
-pub fn aes256_encrypt_block(key: [u8], block: [u8]) -> [u8; 16] {
-    let rk = expand_key_256(key)
+@inline(always)
+fn aes256_encrypt_block_rk(rk: [u8; 240], block: [u8]) -> [u8; 16] {
     let s: [u8; 16] = [0u8; 16]
     for i in 0..16 {
         s[i] = block[i] ^ rk[i]
@@ -122,37 +123,44 @@ pub fn aes256_encrypt_block(key: [u8], block: [u8]) -> [u8; 16] {
 }
 
 /// Encrypt `plain` with AES-256-CBC + PKCS#7 padding. `key` must be 32 bytes, `iv` must be 16 bytes.
+/// Expands the AES-256 key schedule once and encrypts directly from `plain` without copying a padded buffer.
 pub fn aes256_cbc_encrypt_pkcs7(key: [u8], iv: [u8], plain: [u8]) -> Vec<u8> {
     let rk = expand_key_256(key)
-    let _ = rk
     let pad_len = 16 - (plain.len % 16)
     let total = plain.len + pad_len
-    let padded = Vec.with_capacity(total)
-    for i in 0..plain.len {
-        padded.push(plain[i])
-    }
-    let pad_byte = pad_len.to_u8()
-    for _i in 0..pad_len {
-        padded.push(pad_byte)
-    }
+    let out = Vec.filled(total, 0u8)
 
-    let out = Vec.with_capacity(total)
     let prev: [u8; 16] = [0u8; 16]
     for i in 0..16 {
         prev[i] = iv[i]
     }
     let blk: [u8; 16] = [0u8; 16]
+    let full_end = plain.len - (plain.len % 16)
     let off: u64 = 0
-    while off < total {
+    while off < full_end {
         for i in 0..16 {
-            blk[i] = padded[off + i] ^ prev[i]
+            blk[i] = plain[off + i] ^ prev[i]
         }
-        let ct = aes256_encrypt_block(key, blk[0..16])
+        let ct = aes256_encrypt_block_rk(rk, blk[0..16])
         for i in 0..16 {
-            out.push(ct[i])
+            out[off + i] = ct[i]
             prev[i] = ct[i]
         }
         off += 16
+    }
+
+    // Final PKCS#7 padded block on stack (no extra heap allocation)
+    let rem = plain.len - full_end
+    let pad_byte = pad_len.to_u8()
+    for i in 0..rem {
+        blk[i] = plain[full_end + i] ^ prev[i]
+    }
+    for i in rem..16 {
+        blk[i] = pad_byte ^ prev[i]
+    }
+    let last_ct = aes256_encrypt_block_rk(rk, blk[0..16])
+    for i in 0..16 {
+        out[full_end + i] = last_ct[i]
     }
     out
 }

@@ -38,7 +38,12 @@ pub fn ensure_parent_dir(path: str) needs { std.sys.Fs } {
         std.NotFound { .. } => return
     }
     if !p.is_empty() && p != "." {
-        std.sys.Fs.make_dir_all(p) catch { std.sys.IoError { .. } => () }
+        let _ = try {
+            std.sys.Fs.make_dir_all(p)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
     }
 }
 
